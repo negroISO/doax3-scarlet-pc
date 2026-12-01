@@ -61,8 +61,9 @@ with spaces, desktop entry, frozen CPU/Tcl startup, preservation/refusal checks,
 ZIP CRCs, every TAR payload hash and maximum required GLIBC symbol. The candidate
 requires at most GLIBC2.34, below the build host's GLIBC2.35.
 
-`check-isolated.sh` runs inside an unprivileged mount namespace, with SDK and
-build-prefix directories hidden. It verifies frozen startup, device enumeration
+`DOAX3_BUILD_ROOT="$workspace" DOAX3_APP_DIR="$workspace/release/DOAX3-Scarlet" unshare -Urm
+bash source/packaging/steamdeck/check-isolated.sh` runs the app inside an unprivileged
+mount namespace with the SDK and build-prefix directories hidden. It verifies frozen startup, device enumeration
 and a real Vulkan command-submission/readback check using host graphics drivers.
 It is a build-host check, not an installer to run on the Deck.
 
