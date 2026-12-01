@@ -71,6 +71,8 @@ extra full-game benchmark.
 
 Unverified/incomplete: exhaustive activities/DLC/outfits/maps/Photo Paradise,
 every rotating-island angle and other black-background reports, photo-file
-export, audio playback, complete streamout/COPY_DATA effects and actual Steam
+export, audio on Scarlet (the implementation is shared with Fortune, where it
+was verified), controller motion on motion-capable hardware, game speed at a
+60 FPS presentation, complete streamout/COPY_DATA effects and actual Steam
 Deck rendering/performance. No game save, proprietary DLL or linked image is
 included in the repository.

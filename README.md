@@ -16,6 +16,12 @@ The async shader retention/permutation fixes are included. Full-game activity,
 DLC and every island-camera angle coverage remain incomplete; occasional black
 background reports outside the captured routes are not declared fully resolved.
 
+This snapshot adds the shared audio implementation (libSceNgs2 and libSceAudiodec
+decode ATRAC9 and mix sampler voices), controller motion from SDL3
+gyroscope/accelerometer data, and logged add-on skips. Scarlet imports the same
+libraries as Fortune, where title, main menu and island audio were verified;
+audio on Scarlet has not yet been verified in a run.
+
 ## What you need
 
 | Input | Requirement |
@@ -95,9 +101,13 @@ Copying the VAM BepInEx plugin into this native application is not required.
 - Circle / confirm: Left Shift or Esc; Cross: Space or Enter.
 - Options / skip movie: F8; controller Options/Start is also supported.
 - Left stick: WASD; right stick/camera: arrows; d-pad: I/K/J/L.
-- Controller input uses SDL3. Saves/settings/cache live in user/; run logs and
-  regenerated linked images live in runtime/. Keep Fortune and Scarlet saves
-  in their separate repositories; there is no automatic cross-edition migration.
+- Controller input uses SDL3; on a motion-capable pad (DualShock 4, DualSense)
+  the gyroscope and accelerometer feed the game's motion controls, switched on
+  by the game and re-zeroed on reset or reconnect. THEORDER_PAD_MOTION_LOG=<n>
+  prints the sampled motion every n pad reads. Saves/settings/cache live in
+  user/; run logs and regenerated linked images live in runtime/. Keep Fortune
+  and Scarlet saves in their separate repositories; there is no automatic
+  cross-edition migration.
 - Back up user/ before changing builds. No saved game is included in Git.
 
 ## Validation and limits
@@ -108,8 +118,10 @@ These are short scene tests, not whole-game or Steam Deck performance claims.
 
 See [validation.md](docs/validation.md) for evidence and limits.
 Remaining work includes complete GS streamout/COPY_DATA/water effects,
-exhaustive outfits/maps/Photo Paradise and broader activity testing. Sound
-playback was not verified in the latest session without a default audio device.
+exhaustive outfits/maps/Photo Paradise and broader activity testing. Audio on
+Scarlet is unverified: the implementation is shared with Fortune, where title,
+main menu and island audio were confirmed. Motion input and 60 FPS game speed
+are also unverified, so the launcher keeps 30 FPS.
 Native Linux / Steam Deck packages and a graphical installer are described in
 [Steam Deck setup](docs/steamdeck.md). Actual Deck gameplay remains unverified.
 
