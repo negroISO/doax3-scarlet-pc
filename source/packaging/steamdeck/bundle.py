@@ -46,6 +46,9 @@ def main():
         parser.error('source-revision must be the complete published source commit')
     workspace = args.workspace.resolve()
     sdk = Path(os.environ['CONDA_PREFIX']).resolve()
+    # The conda-forge conda-pack package carries no __version__; record the package version instead.
+    pack_version = next((json.loads(path.read_text())['version']
+                         for path in (sdk / 'conda-meta').glob('conda-pack-*.json')), conda_pack_version)
     prefix = workspace / 'prefix'
     source = workspace / 'source'
     output = (args.output or workspace / 'dist').resolve()
@@ -99,9 +102,12 @@ def main():
         'platform': 'native-linux-x86_64', 'steam_deck_hardware_tested': False,
         'included_fixes': ['async shader retention and permutation keys',
                           'opaque draw command-buffer reservation',
-                          'profiler submission wait and lighting clear fixes'],
+                          'profiler submission wait and lighting clear fixes',
+                          'libSceNgs2/libSceAudiodec audio playback and voice volume/matrix routing',
+                          'controller motion sensor input',
+                          'headless offscreen presentation (THEORDER_HEADLESS=1)'],
         'neural_rendering': False, 'frame_generation': False,
-        'conda_pack_version': conda_pack_version}, indent=2) + '\n')
+        'conda_pack_version': pack_version}, indent=2) + '\n')
     shutil.copy2(source / 'LICENSE', app / 'LICENSE')
     for name in ('content.bin', 'patches.bin'):
         shutil.copy2(args.profiles / name, app / 'share' / name)

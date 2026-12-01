@@ -72,6 +72,10 @@ prepares the actual 1.08 image with SHA256
 `40b0ed022232c6f462fcd12d3a49b92a293ccf60fe5580d070443791940be9a7`, matching
 Windows. A CPU-only guest-entry check ran; no full Linux gameplay session or
 actual Steam Deck test is claimed. Windows rebuild and motion checks still pass.
+With `THEORDER_HEADLESS=1` the host renders to offscreen images through SDL's
+dummy video driver, so a display-less build machine can run a prepared game (pad
+input scripted through `THEORDER_PAD_FILE`) for startup smoke tests and frame-time
+measurements. That is a build-host check, not a Steam Deck result.
 
 The native target keeps the original 1920x1080 scene render and 30 FPS pacing.
 The Deck's 1280x800 display does not automatically reduce guest rendering cost.
