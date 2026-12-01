@@ -117,7 +117,8 @@ def main():
             parser.error(f'missing {path}; build the host (Build.cmd) and point --msys2-root at an MSYS2 CLANG64 install')
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    name = f'DOAX3-{profile["name"]}-Windows-native-x86_64-candidate'
+    short = profile['name'].replace(' ', '-')   # "DOAX3 Fortune" -> DOAX3-Fortune, the release asset prefix
+    name = f'{short}-Windows-native-x86_64-candidate'
     app = out / name
     if app.exists():
         shutil.rmtree(app)
@@ -130,7 +131,7 @@ def main():
     gpu = app / 'source/out/gpu'
     gpu.mkdir(parents=True)
     shutil.copy2(exe, gpu / exe.name)
-    adapters = [ROOT / 'source/out/gpu' / a for a in ADAPTERS if (ROOT / 'source/out/gpu' / a).is_file()]
+    adapters = [exe.parent / a for a in ADAPTERS if (exe.parent / a).is_file()]
     for adapter in adapters:
         shutil.copy2(adapter, gpu / adapter.name)
     dlls = dll_closure(objdump, bindir, [gpu / exe.name] + adapters)
@@ -163,7 +164,7 @@ def main():
             if path.is_file():
                 bundle.write(path, path.relative_to(out))
     sums = digest(zipped)
-    (out / f'DOAX3-{profile["name"]}-SHA256SUMS.txt').write_text(f'{sums}  {zipped.name}\n', encoding='utf-8')
+    (out / f'{short}-SHA256SUMS.txt').write_text(f'{sums}  {zipped.name}\n', encoding='utf-8')
     shutil.rmtree(app)
     print(json.dumps({'zip': str(zipped), 'bytes': zipped.stat().st_size, 'sha256': sums, 'commit': commit,
                       'host': exe.name, 'dlls': len(dlls), 'adapters': [a.name for a in adapters]}, indent=2))
