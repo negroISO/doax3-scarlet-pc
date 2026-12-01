@@ -75,14 +75,14 @@ typedef struct { Obj base; Obj *voices[MAX_VOICES]; } RackObj;
 enum { F_SYS_QUERY, F_SYS_CREATE, F_SYS_DESTROY, F_SYS_RENDER, F_SYS_LOCK, F_SYS_UNLOCK,
        F_RACK_QUERY, F_RACK_CREATE, F_RACK_DESTROY, F_RACK_VOICE,
        F_VOICE_CONTROL, F_VOICE_STATE, F_VOICE_FLAGS, F_VOICE_MATRIX, F_VOICE_PORT,
-       F_DEC_INIT, F_DEC_TERM, F_DEC_CREATE, F_DEC_DECODE, F_DEC_CLEAR, F_COUNT };
+       F_DEC_INIT, F_DEC_TERM, F_DEC_CREATE, F_DEC_DELETE, F_DEC_DECODE, F_DEC_CLEAR, F_COUNT };
 static const char *const fname[F_COUNT] = {
     "sceNgs2SystemQueryBufferSize", "sceNgs2SystemCreate", "sceNgs2SystemDestroy", "sceNgs2SystemRender",
     "sceNgs2SystemLock", "sceNgs2SystemUnlock", "sceNgs2RackQueryBufferSize", "sceNgs2RackCreate",
     "sceNgs2RackDestroy", "sceNgs2RackGetVoiceHandle", "sceNgs2VoiceControl", "sceNgs2VoiceGetState",
     "sceNgs2VoiceGetStateFlags", "sceNgs2VoiceGetMatrixInfo", "sceNgs2VoiceGetPortInfo",
-    "sceAudiodecInitLibrary", "sceAudiodecTermLibrary", "sceAudiodecCreateDecoder", "sceAudiodecDecode",
-    "sceAudiodecClearContext" };
+    "sceAudiodecInitLibrary", "sceAudiodecTermLibrary", "sceAudiodecCreateDecoder", "sceAudiodecDeleteDecoder",
+    "sceAudiodecDecode", "sceAudiodecClearContext" };
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;     /* counters and handle tables */
 static pthread_mutex_t log_lock = PTHREAD_MUTEX_INITIALIZER; /* keeps one call's log lines together */
@@ -577,8 +577,9 @@ static int dec_lookup(uint64_t arg) {
     for (int i = 1; i < 256; ++i) if (dec_ctrl[i] == arg && dec9[i]) return i;
     return -1;
 }
-/* sceAudiodecCreateDecoder(ctrl, ?, ?): ctrl = { param*, bsi*, au*, pcm* }. Returns a positive
- * handle; also builds an ATRAC9 decoder and fills the BSI info the game reads back. */
+/* sceAudiodecCreateDecoder(ctrl, type, opt): ctrl = { param*, bsi*, au*, pcm* }. Returns 0 on
+ * success (the game passes the same ctrl pointer to every later call); also builds an ATRAC9
+ * decoder and fills the BSI info the game reads back. */
 static ABI int32_t audiodec_create(uint64_t a, uint64_t b, uint64_t c) {
     static int next_handle;
     int h = __atomic_add_fetch(&next_handle, 1, __ATOMIC_RELAXED);
@@ -597,11 +598,11 @@ static ABI int32_t audiodec_create(uint64_t a, uint64_t b, uint64_t c) {
             } else if (d) Atrac9ReleaseHandle(d);
         }
     }
+    /* log_call holds log_lock until log_end: never lock it again in between (that self-deadlocked
+     * the stream thread on the first decoder at 3D scene entry and froze every traced call). */
     if (begin(F_DEC_CREATE)) {
         log_call(F_DEC_CREATE, a, b, c, 0, 0);
-        pthread_mutex_lock(&log_lock);
         if (h < 256) printf("Ngs2: Audiodec create h=%d cfg=%02x%02x%02x%02x ok=%d ch=%d rate=%d super=%d frames=%d fs=%d\n", h, dec9cfg[h][0], dec9cfg[h][1], dec9cfg[h][2], dec9cfg[h][3], dec9[h] != NULL, dec9info[h].channels, dec9info[h].samplingRate, dec9info[h].superframeSize, dec9info[h].framesInSuperframe, dec9info[h].frameSamples);
-        fflush(stdout); pthread_mutex_unlock(&log_lock);
         log_end();
     }
     return 0;   /* SDK contract: 0 = success; the decoder is tracked by ctrl pointer */
@@ -647,11 +648,14 @@ static ABI int32_t audiodec_decode_k(uint64_t arg1, uint64_t arg2, uint64_t arg3
     }
     return 0;
 }
-/* The other Audiodec import (NID Tp+ZEy69mLk) is the stream restart (loop/seek): reset the decoder. */
-static ABI int32_t audiodec_decode_t(uint64_t a, uint64_t b, uint64_t c) {
-    (void)b; (void)c;
+/* sceAudiodecDeleteDecoder(ctrl) (NID Tp+ZEy69mLk per ps4libdoc, not a stream restart): release the
+ * decoder so a later CreateDecoder that reuses the ctrl pointer does not resolve to a stale slot. */
+static ABI int32_t audiodec_delete(uint64_t a) {
+    if (begin(F_DEC_DELETE)) { log_call(F_DEC_DELETE, a, 0, 0, 0, 0); log_end(); }
     int h = dec_lookup(a);
-    if (h >= 0) Atrac9InitDecoder(dec9[h], dec9cfg[h]);
+    if (h < 0) return (int32_t)0x80630001;
+    if (dec9[h]) Atrac9ReleaseHandle(dec9[h]);
+    dec9[h] = NULL; dec_ctrl[h] = 0; dec9count[h] = 0;
     return 0;
 }
 static ABI int32_t audiodec_clear(uint64_t a) {
@@ -666,7 +670,7 @@ static const struct { const char *nid; void *function; } exports[] = {
     { "MwmHz8pAdAo", ngs2_rack_voice }, { "uu94irFOGpA", ngs2_voice_control }, { "-TOuuAQ-buE", ngs2_voice_state },
     { "rEh728kXk3w", ngs2_voice_flags }, { "jjBVvPN9964", ngs2_voice_matrix }, { "WCayTgob7-o", ngs2_voice_port },
     { "VjhsmxpcezI", audiodec_init }, { "h5jSB2QIDV0", audiodec_term }, { "O3f1sLMWRvs", audiodec_create },
-    { "KHXHMDLkILw", audiodec_decode_k }, { "Tp+ZEy69mLk", audiodec_decode_t }, { "6Vf9WTLDoss", audiodec_clear },
+    { "KHXHMDLkILw", audiodec_decode_k }, { "Tp+ZEy69mLk", audiodec_delete }, { "6Vf9WTLDoss", audiodec_clear },
 };
 /* Names look like "NID#library"; only libSceNgs2 and libSceAudiodec are claimed here. */
 uintptr_t runtime_ngs2_resolve(const char *name) {
