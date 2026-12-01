@@ -111,6 +111,10 @@ private:
     /// Creates the image acquired and present ready semaphores
     void RefreshSemaphores();
 
+    /// port: THEORDER_HEADLESS=1. Allocates the offscreen images that stand in for the swapchain
+    /// images on a display-less machine; Present then only records a fence for the next acquire.
+    void CreateOwnedImages();
+
 private:
     const Instance& instance;
     const Frontend::WindowSDL& window;
@@ -125,6 +129,9 @@ private:
     vk::CompositeAlphaFlagBitsKHR composite_alpha;
     std::vector<vk::Image> images;
     std::vector<vk::ImageView> images_view;
+    std::vector<vk::Image> owned_images;      ///< headless: the images behind `images`
+    std::vector<vk::DeviceMemory> owned_memory;
+    std::vector<char> acquire_pending;        ///< headless: an acquire fence was recorded and not yet waited
     std::vector<vk::Semaphore> present_ready;
     /// port: one acquire fence per frame slot. AcquireNextImage() waits it on the host before the
     /// image is used, which makes "the previous presentation of this image has finished" explicit

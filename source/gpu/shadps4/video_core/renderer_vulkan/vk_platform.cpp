@@ -193,7 +193,15 @@ std::vector<const char*> GetInstanceExtensions(Frontend::WindowSystemType window
         break;
     }
 
-    if (window_type != Frontend::WindowSystemType::Headless) {
+    // port: headless presentation (THEORDER_HEADLESS=1, see vk_swapchain.cpp) still runs the overlay's
+    // Vulkan backend, whose function loader requests the WSI entry points and stops at the first one
+    // the driver withholds for a disabled extension. Keep VK_KHR_surface enabled for it too; only the
+    // platform surface extension is dropped, since no surface is created.
+    static const bool headless_presentation = [] {
+        const char* value = std::getenv("THEORDER_HEADLESS");
+        return value && std::atoi(value) != 0;
+    }();
+    if (window_type != Frontend::WindowSystemType::Headless || headless_presentation) {
         extensions.push_back(VK_KHR_SURFACE_EXTENSION_NAME);
     }
 

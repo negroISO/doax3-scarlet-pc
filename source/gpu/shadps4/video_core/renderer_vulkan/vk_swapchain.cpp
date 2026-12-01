@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include "common/assert.h"
 #include "common/logging/log.h"
@@ -20,10 +21,31 @@ static constexpr vk::SurfaceFormatKHR SURFACE_FORMAT_HDR = {
     .colorSpace = vk::ColorSpaceKHR::eHdr10St2084EXT,
 };
 
+// port: headless presentation. THEORDER_HEADLESS=1 creates no window surface or swapchain: the
+// swapchain images are owned offscreen images and Present only records a fence, so the whole
+// pipeline renders on a display-less machine (CI, remote GPU box). The per-frame GPU work is the
+// same as on a desktop; only the display hand-off is skipped.
+static bool Headless() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("THEORDER_HEADLESS");
+        return value && std::atoi(value) != 0;
+    }();
+    return enabled;
+}
+
 Swapchain::Swapchain(const Instance& instance_, const Frontend::WindowSDL& window_)
-    : instance{instance_}, window{window_}, surface{CreateSurface(instance.GetInstance(), window)} {
-    FindPresentFormat();
-    FindPresentMode();
+    : instance{instance_}, window{window_},
+      surface{Headless() ? vk::SurfaceKHR{} : CreateSurface(instance.GetInstance(), window)} {
+    if (Headless()) {
+        // No surface to query: a desktop-style 8-bit format and FIFO; nothing is ever displayed.
+        surface_format.format = vk::Format::eB8G8R8A8Unorm;
+        surface_format.colorSpace = vk::ColorSpaceKHR::eSrgbNonlinear;
+        present_mode = vk::PresentModeKHR::eFifo;
+        std::puts("Swapchain: headless (THEORDER_HEADLESS=1); frames go to offscreen images");
+    } else {
+        FindPresentFormat();
+        FindPresentMode();
+    }
 
     Create(window.GetWidth(), window.GetHeight());
     ImGui::Core::Initialize(instance, window, image_count, surface_format.format);
@@ -31,7 +53,9 @@ Swapchain::Swapchain(const Instance& instance_, const Frontend::WindowSDL& windo
 
 Swapchain::~Swapchain() {
     Destroy();
-    instance.GetInstance().destroySurfaceKHR(surface);
+    if (surface) {
+        instance.GetInstance().destroySurfaceKHR(surface);
+    }
 }
 
 void Swapchain::Create(u32 width_, u32 height_) {
@@ -40,6 +64,13 @@ void Swapchain::Create(u32 width_, u32 height_) {
     needs_recreation = false;
 
     Destroy();
+
+    if (Headless()) {
+        CreateOwnedImages();
+        SetupImages();
+        RefreshSemaphores();
+        return;
+    }
 
     SetSurfaceProperties();
 
@@ -91,6 +122,9 @@ void Swapchain::SetHDR(bool hdr) {
     if (needs_hdr == hdr) {
         return;
     }
+    if (Headless()) {
+        return; // offscreen images are 8-bit; no HDR output exists
+    }
 
     auto result = instance.GetDevice().waitIdle();
     if (result != vk::Result::eSuccess) {
@@ -106,6 +140,22 @@ void Swapchain::SetHDR(bool hdr) {
 
 bool Swapchain::AcquireNextImage() {
     vk::Device device = instance.GetDevice();
+    if (Headless()) {
+        // Round-robin over the owned images; wait the fence Present recorded for this image, so the
+        // previous frame that rendered into it has completed exactly as with a real swapchain.
+        image_index = frame_index;
+        if (acquire_pending[frame_index]) {
+            if (device.waitForFences(acquire_fence[frame_index], true, std::numeric_limits<u64>::max()) !=
+                vk::Result::eSuccess) {
+                LOG_WARNING(Render_Vulkan, "Waiting for the headless acquire fence failed");
+            }
+            if (device.resetFences(acquire_fence[frame_index]) != vk::Result::eSuccess) {
+                LOG_WARNING(Render_Vulkan, "Resetting the headless acquire fence failed");
+            }
+            acquire_pending[frame_index] = 0;
+        }
+        return true;
+    }
     // port: acquire with a fence and wait it here instead of using a rotating binary semaphore.
     // The host wait makes the "previous presentation of the acquired image has finished" edge
     // visible to synchronization validation; the semaphore form left the chain untracked and
@@ -147,6 +197,24 @@ bool Swapchain::AcquireNextImage() {
 }
 
 bool Swapchain::Present() {
+    if (Headless()) {
+        // The frame's rendering signals present_ready[image_index]; record its completion on the
+        // acquire fence of this image (an empty submit that waits on that semaphore), which the next
+        // Acquire of the same image waits. Nothing is handed to a display.
+        const vk::PipelineStageFlags wait_stage = vk::PipelineStageFlagBits::eAllCommands;
+        const vk::SubmitInfo submit_info = {
+            .waitSemaphoreCount = 1,
+            .pWaitSemaphores = &present_ready[image_index],
+            .pWaitDstStageMask = &wait_stage,
+        };
+        const vk::Result result =
+            instance.GetPresentQueue().submit(submit_info, acquire_fence[image_index]);
+        ASSERT_MSG(result == vk::Result::eSuccess, "Headless presentation submit failed: {}",
+                   vk::to_string(result));
+        acquire_pending[image_index] = 1;
+        frame_index = (frame_index + 1) % image_count;
+        return true;
+    }
     const vk::PresentInfoKHR present_info = {
         .waitSemaphoreCount = 1,
         .pWaitSemaphores = &present_ready[image_index],
@@ -232,6 +300,11 @@ void Swapchain::UpdateVsync() {
     if (PortSettings::Get().vsync == vsync) {
         return;
     }
+    if (Headless()) {
+        // No surface to pick a present mode from; the frames are never displayed.
+        vsync = PortSettings::Get().vsync;
+        return;
+    }
     if (const auto result = instance.GetDevice().waitIdle(); result != vk::Result::eSuccess) {
         LOG_WARNING(Render_Vulkan, "Failed to wait for the device before a VSync change: {}",
                     vk::to_string(result));
@@ -286,6 +359,19 @@ void Swapchain::Destroy() {
     }
     images_view.clear();
 
+    if (Headless()) {
+        images.clear();
+        for (auto& memory : owned_memory) {
+            device.freeMemory(memory);
+        }
+        for (auto& image : owned_images) {
+            device.destroyImage(image);
+        }
+        owned_memory.clear();
+        owned_images.clear();
+        acquire_pending.clear();
+    }
+
     if (swapchain) {
         device.destroySwapchainKHR(swapchain);
     }
@@ -326,12 +412,69 @@ void Swapchain::RefreshSemaphores() {
     }
 }
 
+void Swapchain::CreateOwnedImages() {
+    vk::Device device = instance.GetDevice();
+    extent = vk::Extent2D{width, height};
+    image_count = 3;
+    transform = vk::SurfaceTransformFlagBitsKHR::eIdentity;
+    composite_alpha = vk::CompositeAlphaFlagBitsKHR::eOpaque;
+
+    const vk::PhysicalDeviceMemoryProperties properties = instance.GetMemoryProperties();
+    owned_images.assign(image_count, vk::Image{});
+    owned_memory.assign(image_count, vk::DeviceMemory{});
+    for (u32 i = 0; i < image_count; ++i) {
+        const vk::ImageCreateInfo image_info = {
+            .imageType = vk::ImageType::e2D,
+            .format = surface_format.format,
+            .extent = {extent.width, extent.height, 1},
+            .mipLevels = 1,
+            .arrayLayers = 1,
+            .samples = vk::SampleCountFlagBits::e1,
+            .tiling = vk::ImageTiling::eOptimal,
+            .usage = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eTransferSrc |
+                      vk::ImageUsageFlagBits::eTransferDst,
+            .sharingMode = vk::SharingMode::eExclusive,
+            .initialLayout = vk::ImageLayout::eUndefined,
+        };
+        auto [image_result, image] = device.createImage(image_info);
+        ASSERT_MSG(image_result == vk::Result::eSuccess, "Failed to create offscreen image: {}",
+                   vk::to_string(image_result));
+        owned_images[i] = image;
+
+        const vk::MemoryRequirements requirements = device.getImageMemoryRequirements(image);
+        u32 memory_type = 0;
+        for (u32 t = 0; t < properties.memoryTypeCount; ++t) {
+            if ((requirements.memoryTypeBits & (1u << t)) &&
+                (properties.memoryTypes[t].propertyFlags & vk::MemoryPropertyFlagBits::eDeviceLocal)) {
+                memory_type = t;
+                break;
+            }
+        }
+        const vk::MemoryAllocateInfo alloc_info = {
+            .allocationSize = requirements.size,
+            .memoryTypeIndex = memory_type,
+        };
+        auto [alloc_result, memory] = device.allocateMemory(alloc_info);
+        ASSERT_MSG(alloc_result == vk::Result::eSuccess, "Failed to allocate offscreen image memory: {}",
+                   vk::to_string(alloc_result));
+        owned_memory[i] = memory;
+        ASSERT_MSG(device.bindImageMemory(image, memory, 0) == vk::Result::eSuccess,
+                   "Failed to bind offscreen image memory");
+        SetObjectName(device, image, "Headless Swapchain Image {}", i);
+    }
+    acquire_pending.assign(image_count, 0);
+}
+
 void Swapchain::SetupImages() {
     vk::Device device = instance.GetDevice();
-    auto [images_result, imgs] = device.getSwapchainImagesKHR(swapchain);
-    ASSERT_MSG(images_result == vk::Result::eSuccess, "Failed to create swapchain images: {}",
-               vk::to_string(images_result));
-    images = std::move(imgs);
+    if (Headless()) {
+        images = owned_images;
+    } else {
+        auto [images_result, imgs] = device.getSwapchainImagesKHR(swapchain);
+        ASSERT_MSG(images_result == vk::Result::eSuccess, "Failed to create swapchain images: {}",
+                   vk::to_string(images_result));
+        images = std::move(imgs);
+    }
     image_count = static_cast<u32>(images.size());
     images_view.resize(image_count);
     for (u32 i = 0; i < image_count; ++i) {

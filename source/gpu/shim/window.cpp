@@ -36,9 +36,25 @@ extern "C" void theordergpu_mouse_take(TheOrderMouse* out) {
 namespace Frontend {
 
 WindowSDL::WindowSDL(s32 width_, s32 height_, const char* title) : width{width_}, height{height_} {
+    // port: THEORDER_HEADLESS=1 runs on a display-less machine (CI, remote GPU box). SDL's dummy video
+    // driver keeps the event, keyboard and gamepad APIs valid without a display server; no window or
+    // surface is created and the presenter renders to offscreen images (vk_swapchain.cpp). Input
+    // arrives through THEORDER_PAD_FILE.
+    const char* headless_value = std::getenv("THEORDER_HEADLESS");
+    const bool headless = headless_value && std::atoi(headless_value) != 0;
+    if (headless) {
+        SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
+    }
     // Gamepads are sampled by runtime_pad.c; their events are pumped here with the window's.
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         UNREACHABLE_MSG("Failed to initialize SDL video: {}", SDL_GetError());
+    }
+    if (headless) {
+        base_title = title;
+        window = nullptr;
+        std::printf("Window: headless (THEORDER_HEADLESS=1), %dx%d offscreen\n", width.load(),
+                    height.load());
+        return;
     }
     SDL_PropertiesID props = SDL_CreateProperties();
     SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, title);
@@ -111,6 +127,9 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, const char* title) : width{width_}
 // mode. Window thread only (SDL). The swapchain follows the size events.
 void WindowSDL::ApplyDisplayMode(int mode) {
     display_mode = mode;
+    if (!window) {
+        return; // headless: no window to mode-switch
+    }
     if (mode == PortGraphics::Windowed) {
         SDL_SetWindowFullscreen(window, false);
     } else {
@@ -126,7 +145,9 @@ void WindowSDL::ApplyDisplayMode(int mode) {
 }
 
 WindowSDL::~WindowSDL() {
-    SDL_DestroyWindow(window);
+    if (window) {
+        SDL_DestroyWindow(window);
+    }
 }
 
 void WindowSDL::BeginTextInput(const std::string& initial, const std::string& prompt) {
@@ -146,7 +167,9 @@ int WindowSDL::PollTextInput(std::string& out) {
 void WindowSDL::UpdateTextTitle() {
     const std::string title = text_active ? base_title + " \u2014 " + text_prompt + ": " + text + "_  (Enter = OK, Esc = cancel)"
                                           : base_title;
-    SDL_SetWindowTitle(window, title.c_str());
+    if (window) {
+        SDL_SetWindowTitle(window, title.c_str());
+    }
     PortOverlay::SetTextEntry(text_active, text_prompt, text);
 }
 
@@ -156,11 +179,13 @@ bool WindowSDL::PollEvents() {
         if (text_requested) { // SDL text input must be toggled from the window thread
             text_requested = false;
             text_active = true;
-            SDL_StartTextInput(window);
+            if (window) {
+                SDL_StartTextInput(window);
+            }
             UpdateTextTitle();
         }
     }
-    if (!text_active) {
+    if (!text_active && window) {
         PortOverlay::UpdateTextInput(window);
     }
     if (const int mode = PortSettings::Get().display_mode; mode != display_mode) {
@@ -243,7 +268,9 @@ bool WindowSDL::PollEvents() {
     const bool capture = PortSettings::Get().mouse_look && window_focused && !text_active &&
                          !PortOverlay::CapturesInput();
     if (capture != bool(mouse.captured)) {
-        SDL_SetWindowRelativeMouseMode(window, capture);
+        if (window) {
+            SDL_SetWindowRelativeMouseMode(window, capture);
+        }
         std::scoped_lock lock{mouse_mutex};
         mouse = {};
         mouse.captured = capture;
