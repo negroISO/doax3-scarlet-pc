@@ -35,8 +35,9 @@ SYSTEM_DLLS = {
     'ncrypt.dll', 'usp10.dll', 'rpcrt4.dll', 'dwrite.dll', 'msimg32.dll', 'bcryptprimitives.dll',
     'gdiplus.dll', 'dnsapi.dll', 'secur32.dll', 'sspicli.dll', 'powrprof.dll', 'propsys.dll', 'd3d12.dll',
 }
-FORBIDDEN = ('eboot.bin', 'param.sfo', 'boot-linked.bin', 'boot.bin', 'content.bin', 'patches.bin',
-             'nvngx', '.prx', '.self', '.sav', 'savedata', 'user/', 'runtime/')
+FORBIDDEN_FILES = ('eboot.bin', 'param.sfo', 'boot-linked.bin', 'boot.bin', 'content.bin', 'patches.bin',
+                   'nvngx', '.prx', '.self', '.sav')
+FORBIDDEN_DIRS = ('savedata/', 'user/', 'runtime/')   # path segments; source files named after them are fine
 ADAPTERS = ('port_dlss.dll', 'port_nr.dll')
 
 
@@ -137,7 +138,7 @@ def main():
         shutil.copy2(source, gpu / source.name)
     for path in app.rglob('*'):
         rel = path.relative_to(app).as_posix().lower()
-        if any(token in rel for token in FORBIDDEN) and 'docs/' not in rel:
+        if any(token in rel for token in FORBIDDEN_FILES) or any(rel == d or rel.startswith(d) or f'/{d}' in rel for d in FORBIDDEN_DIRS):
             raise SystemExit(f'forbidden payload in package: {rel}')
     info = package_info(bash, dlls)
     lines = [f'{profile["name"]} native Windows x64 candidate, built from this repository at {commit}.',
