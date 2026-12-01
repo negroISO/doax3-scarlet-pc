@@ -80,6 +80,7 @@ void runtime_report(void) {
     runtime_memory_report();
     runtime_ajm_report();
     runtime_audio_report();
+    runtime_ngs2_report();
     runtime_pad_report();
     runtime_savedata_report();
     runtime_file_report();
@@ -266,6 +267,8 @@ uintptr_t runtime_resolve(const char *name, int is_data) {
     if (videodec) return videodec;
     uintptr_t audio = runtime_audio_resolve(name);
     if (audio) return audio;
+    uintptr_t ngs2 = runtime_ngs2_resolve(name);
+    if (ngs2) return ngs2;
     uintptr_t pad = runtime_pad_resolve(name);
     if (pad) return pad;
     uintptr_t rtc = runtime_rtc_resolve(name);

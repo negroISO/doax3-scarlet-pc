@@ -93,6 +93,8 @@ int runtime_mp3_decode(Mp3Decoder *decoder, const unsigned char *data, int size,
 uintptr_t runtime_videodec_resolve(const char *name);
 uintptr_t runtime_audio_resolve(const char *name);
 void runtime_audio_report(void);
+uintptr_t runtime_ngs2_resolve(const char *name);
+void runtime_ngs2_report(void);
 uintptr_t runtime_pad_resolve(const char *name);
 void runtime_pad_report(void);
 /* probe --gamepad: prints one "Gamepad:" line for the first pad found (returns 1) or none (0). */
