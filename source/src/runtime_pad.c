@@ -104,6 +104,7 @@ static void play_click(PadData *d) {
     if (now>=down && now<up) d->buttons|=BTN_TOUCHPAD;
 }
 
+static void motion_sensors(SDL_Gamepad *g);   /* defined with the motion code below */
 /* Opens the first gamepad SDL knows about; called under lock. */
 static SDL_Gamepad *current_gamepad(void) {
     if (!sdl_ready) sdl_ready = SDL_WasInit(SDL_INIT_GAMEPAD) ? 1 : SDL_InitSubSystem(SDL_INIT_GAMEPAD) ? 1 : -1;
@@ -114,7 +115,7 @@ static SDL_Gamepad *current_gamepad(void) {
         SDL_JoystickID *ids=SDL_GetGamepads(&count);
         if (ids && count>0) {
             gamepad=SDL_OpenGamepad(ids[0]);
-            if (gamepad) { ++connected_count; printf("Runtime: gamepad connected: %s\n",SDL_GetGamepadName(gamepad)); }
+            if (gamepad) { ++connected_count; printf("Runtime: gamepad connected: %s\n",SDL_GetGamepadName(gamepad)); motion_sensors(gamepad); }
         }
         SDL_free(ids);
     }
@@ -258,6 +259,112 @@ static void mouse_input(PadData *d) {
     d->right_y=(uint8_t)(128+(y<-128 ? -128 : y>127 ? 127 : y));
 }
 
+/* ---- Motion sensor (issue #5). SDL reports acceleration in m/s^2 and gyro in rad/s; the PS4 reports
+ * acceleration in g (rest gravity ~0.96 g on Y) and angular velocity in rad/s, each axis clamped to
+ * +-4 g / +-35 rad/s, plus an orientation quaternion (x y z w, body -> world) integrated from the gyro.
+ * The game switches the sensor on with scePadSetMotionSensorState and re-zeroes it with
+ * scePadResetOrientation; off means identity orientation and zeroed vectors, as on the console.
+ * Sensor streams are (re)started whenever a pad opens, so a reconnect resumes sampling. */
+#define MOTION_G 9.80665f
+#define MOTION_ACCEL_CLAMP 4.0f
+#define MOTION_GYRO_CLAMP 35.0f
+#define MOTION_GYRO_DEADBAND 0.02f   /* rad/s, while scePadSetAngularVelocityDeadbandState is on */
+#define MOTION_TILT_GAIN 0.02f       /* blend toward gravity per read, while scePadSetTiltCorrectionState is on */
+static int motion_enabled, gyro_deadband, tilt_correction;
+static int sensor_accel, sensor_gyro;
+static float orient_x, orient_y, orient_z, orient_w = 1.0f;
+static uint64_t motion_last_us;
+static float motion_peak_accel, motion_peak_gyro;
+static unsigned long motion_reads, motion_log_every, motion_logged;
+
+static float clampf(float v, float limit) { return v < -limit ? -limit : v > limit ? limit : v; }
+static void quat_normalize(float *x, float *y, float *z, float *w) {
+    const float n = sqrtf(*x * *x + *y * *y + *z * *z + *w * *w);
+    if (n > 0.0f) { *x /= n; *y /= n; *z /= n; *w /= n; }
+}
+/* q *= p (Hamilton product). */
+static void quat_mul(float *x, float *y, float *z, float *w, float px, float py, float pz, float pw) {
+    const float qx = *x, qy = *y, qz = *z, qw = *w;
+    *x = qw * px + qx * pw + qy * pz - qz * py;
+    *y = qw * py - qx * pz + qy * pw + qz * px;
+    *z = qw * pz + qx * py - qy * px + qz * pw;
+    *w = qw * pw - qx * px - qy * py - qz * pz;
+}
+/* v = q v q* : rotate a body-frame vector into the world frame. */
+static void quat_rotate(float x, float y, float z, float w, float *vx, float *vy, float *vz) {
+    const float tx = 2.0f * (y * *vz - z * *vy), ty = 2.0f * (z * *vx - x * *vz), tz = 2.0f * (x * *vy - y * *vx);
+    *vx += w * tx + (y * tz - z * ty);
+    *vy += w * ty + (z * tx - x * tz);
+    *vz += w * tz + (x * ty - y * tx);
+}
+/* Body-frame angular velocity (rad/s) over dt: q += 0.5 dt * (q * (0, w)). */
+static void quat_integrate(float *x, float *y, float *z, float *w, float wx, float wy, float wz, float dt) {
+    float px = *x, py = *y, pz = *z, pw = *w;
+    quat_mul(&px, &py, &pz, &pw, 0.0f, wx, wy, wz);
+    const float k = 0.5f * dt;
+    *x += px * k; *y += py * k; *z += pz * k; *w += pw * k;
+    quat_normalize(x, y, z, w);
+}
+/* Tilt correction: nudge the integrated orientation toward the gravity direction the accelerometer
+ * measures, by rotating the world frame about (measured up x world up) by a small fraction of the
+ * error. Skipped unless the sample is gravity-dominated (|a| near 1 g). */
+static void quat_tilt_correct(float *x, float *y, float *z, float *w, float ax, float ay, float az) {
+    const float n = sqrtf(ax * ax + ay * ay + az * az);
+    if (n < 0.5f || n > 1.5f) return;
+    float ux = ax / n, uy = ay / n, uz = az / n;      /* measured world up, in body frame */
+    quat_rotate(*x, *y, *z, *w, &ux, &uy, &uz);       /* -> world frame */
+    const float ex = -uz, ey = 0.0f, ez = ux;         /* u x (0,1,0) */
+    const float s = sqrtf(ex * ex + ey * ey + ez * ez);
+    if (s < 1e-6f) return;
+    const float angle = atan2f(s, uy) * MOTION_TILT_GAIN;
+    const float h = angle * 0.5f, sn = sinf(h) / s;
+    const float qx = *x, qy = *y, qz = *z, qw = *w;
+    *x = ex * sn; *y = ey * sn; *z = ez * sn; *w = cosf(h);   /* δ: the world-frame correction */
+    quat_mul(x, y, z, w, qx, qy, qz, qw);                       /* q := δ ⊗ q (pre-multiply) */
+    quat_normalize(x, y, z, w);
+}
+/* Starts SDL's sensor streams for a freshly opened pad and re-zeroes the orientation. */
+static void motion_sensors(SDL_Gamepad *g) {
+    sensor_accel = g && SDL_GamepadHasSensor(g, SDL_SENSOR_ACCEL);
+    sensor_gyro = g && SDL_GamepadHasSensor(g, SDL_SENSOR_GYRO);
+    if (sensor_accel) SDL_SetGamepadSensorEnabled(g, SDL_SENSOR_ACCEL, true);
+    if (sensor_gyro) SDL_SetGamepadSensorEnabled(g, SDL_SENSOR_GYRO, true);
+    orient_x = orient_y = orient_z = 0.0f; orient_w = 1.0f; motion_last_us = 0;
+    printf("Runtime: pad motion sensors: accel=%s gyro=%s\n", sensor_accel ? "yes" : "no", sensor_gyro ? "yes" : "no");
+}
+static void sample_motion(PadData *d, SDL_Gamepad *g) {
+    float acc[3] = {0, 0, 0}, gyro[3] = {0, 0, 0};
+    if (motion_enabled && g && (sensor_accel || sensor_gyro)) {
+        if (sensor_accel && !SDL_GetGamepadSensorData(g, SDL_SENSOR_ACCEL, acc, 3)) acc[0] = acc[1] = acc[2] = 0.0f;
+        for (int i = 0; i < 3; ++i) acc[i] = clampf(acc[i] / MOTION_G, MOTION_ACCEL_CLAMP);
+        if (sensor_gyro && !SDL_GetGamepadSensorData(g, SDL_SENSOR_GYRO, gyro, 3)) gyro[0] = gyro[1] = gyro[2] = 0.0f;
+        for (int i = 0; i < 3; ++i) gyro[i] = clampf(gyro[i], MOTION_GYRO_CLAMP);
+        if (gyro_deadband) for (int i = 0; i < 3; ++i) if (fabsf(gyro[i]) < MOTION_GYRO_DEADBAND) gyro[i] = 0.0f;
+        if (sensor_gyro) {
+            const float dt = motion_last_us ? clampf((float)(d->timestamp - motion_last_us) / 1000000.0f, 0.1f) : 0.0f;
+            motion_last_us = d->timestamp;
+            if (dt > 0.0f) quat_integrate(&orient_x, &orient_y, &orient_z, &orient_w, gyro[0], gyro[1], gyro[2], dt);
+            if (tilt_correction && sensor_accel) quat_tilt_correct(&orient_x, &orient_y, &orient_z, &orient_w, acc[0], acc[1], acc[2]);
+        }
+        ++motion_reads;
+        const float am = fmaxf(fmaxf(fabsf(acc[0]), fabsf(acc[1])), fabsf(acc[2]));
+        const float gm = fmaxf(fmaxf(fabsf(gyro[0]), fabsf(gyro[1])), fabsf(gyro[2]));
+        if (am > motion_peak_accel) motion_peak_accel = am;
+        if (gm > motion_peak_gyro) motion_peak_gyro = gm;
+        if (!motion_log_every) { const char *v = getenv("THEORDER_PAD_MOTION_LOG"); motion_log_every = v ? strtoul(v, NULL, 0) : 0; }
+        if (motion_log_every && ++motion_logged >= motion_log_every) {
+            motion_logged = 0;
+            printf("Runtime: pad motion: acc=(%.2f %.2f %.2f) g gyro=(%.1f %.1f %.1f) rad/s orient=(%.3f %.3f %.3f %.3f)\n",
+                   acc[0], acc[1], acc[2], gyro[0], gyro[1], gyro[2], orient_x, orient_y, orient_z, orient_w);
+            fflush(stdout);
+        }
+    } else {
+        orient_x = orient_y = orient_z = 0.0f; orient_w = 1.0f; motion_last_us = 0;   /* sensor off: identity, like the console */
+    }
+    for (int i = 0; i < 3; ++i) { d->acceleration[i] = acc[i]; d->angular_velocity[i] = gyro[i]; }
+    d->orientation[0] = orient_x; d->orientation[1] = orient_y; d->orientation[2] = orient_z; d->orientation[3] = orient_w;
+}
+
 static void key_axis(uint8_t *axis, bool negative, bool positive) {
     if (negative || positive) *axis=(uint8_t)(128-(negative ? 128 : 0)+(positive ? 127 : 0));
 }
@@ -294,6 +401,7 @@ static void sample_host(PadData *d) {
             }
         }
     }
+    sample_motion(d,g);
     mouse_input(d);
     /* The keyboard works with or without a gamepad: its buttons add to the pad's, and a stick
      * follows the keys only while one of them is held. */
@@ -501,7 +609,33 @@ static ABI int32_t pad_vibration(int32_t handle, const uint8_t *param) {
     return 0;
 }
 static ABI int32_t pad_ok_handle(int32_t handle) { return handle==PAD_HANDLE && opened ? 0 : ERR_INVALID_HANDLE; }
-static ABI int32_t pad_ok_handle_flag(int32_t handle, uint8_t flag) { (void)flag; return pad_ok_handle(handle); }
+/* Motion sensor controls (issue #5): the game enables the sensor before reading motion and re-zeroes
+ * the integrated orientation; deadband and tilt correction toggle the two corrections above. */
+static ABI int32_t pad_reset_orientation(int32_t handle) {
+    if (handle!=PAD_HANDLE || !opened) return ERR_INVALID_HANDLE;
+    pthread_mutex_lock(&lock);
+    orient_x=orient_y=orient_z=0.0f; orient_w=1.0f; motion_last_us=0;
+    pthread_mutex_unlock(&lock);
+    return 0;
+}
+static ABI int32_t pad_set_motion_state(int32_t handle, uint8_t flag) {
+    if (handle!=PAD_HANDLE || !opened) return ERR_INVALID_HANDLE;
+    pthread_mutex_lock(&lock);
+    if (motion_enabled!=!!flag) printf("Runtime: pad motion %s (scePadSetMotionSensorState %u)\n",flag ? "on" : "off",flag);
+    motion_enabled=!!flag; motion_last_us=0;
+    pthread_mutex_unlock(&lock);
+    return 0;
+}
+static ABI int32_t pad_set_gyro_deadband(int32_t handle, uint8_t flag) {
+    if (handle!=PAD_HANDLE || !opened) return ERR_INVALID_HANDLE;
+    pthread_mutex_lock(&lock); gyro_deadband=!!flag; pthread_mutex_unlock(&lock);
+    return 0;
+}
+static ABI int32_t pad_set_tilt_correction(int32_t handle, uint8_t flag) {
+    if (handle!=PAD_HANDLE || !opened) return ERR_INVALID_HANDLE;
+    pthread_mutex_lock(&lock); tilt_correction=!!flag; pthread_mutex_unlock(&lock);
+    return 0;
+}
 
 static ABI int32_t pad_light_bar(int32_t handle, const uint8_t *rgb) {
     if (handle!=PAD_HANDLE || !opened) return ERR_INVALID_HANDLE;
@@ -512,12 +646,16 @@ static const RuntimeExport exports[]={
     {"scePadInit",pad_init}, {"scePadOpen",pad_open}, {"scePadClose",pad_close},
     {"scePadReadState",pad_read_state}, {"scePadRead",pad_read},
     {"scePadGetControllerInformation",pad_info}, {"scePadSetVibration",pad_vibration},
-    {"scePadResetOrientation",pad_ok_handle},
-    {"scePadSetAngularVelocityDeadbandState",pad_ok_handle_flag}, {"scePadSetTiltCorrectionState",pad_ok_handle_flag},
-    {"scePadSetMotionSensorState",pad_ok_handle_flag},
+    {"scePadResetOrientation",pad_reset_orientation},
+    {"scePadSetAngularVelocityDeadbandState",pad_set_gyro_deadband}, {"scePadSetTiltCorrectionState",pad_set_tilt_correction},
+    {"scePadSetMotionSensorState",pad_set_motion_state},
 };
 uintptr_t runtime_pad_resolve(const char *name) { return RUNTIME_LOOKUP(exports,name); }
-void runtime_pad_report(void) { printf("Runtime: pad reads=%zu, gamepad=%s\n",reads,gamepad ? SDL_GetGamepadName(gamepad) : "none"); }
+void runtime_pad_report(void) {
+    printf("Runtime: pad reads=%zu, gamepad=%s\n",reads,gamepad ? SDL_GetGamepadName(gamepad) : "none");
+    printf("Runtime: pad motion: %s, reads=%lu, peak acc=%.2f g, peak gyro=%.1f rad/s\n",
+           motion_enabled ? "on" : "off",motion_reads,motion_peak_accel,motion_peak_gyro);
+}
 
 /* probe --gamepad: runs before any game state exists, so it uses its own SDL gamepad and leaves
  * the lock and statics above alone. run.py parses this line; keep the format. */
