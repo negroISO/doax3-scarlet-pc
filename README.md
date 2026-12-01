@@ -20,7 +20,8 @@ This snapshot adds the shared audio implementation (libSceNgs2 and libSceAudiode
 decode ATRAC9 and mix sampler voices), controller motion from SDL3
 gyroscope/accelerometer data, and logged add-on skips. Scarlet imports the same
 libraries as Fortune, where title, main menu and island audio were verified;
-audio on Scarlet has not yet been verified in a run.
+audio on Scarlet has not yet been verified in a run. Release history and the
+commits behind each build: [CHANGELOG.md](CHANGELOG.md).
 
 ## What you need
 
