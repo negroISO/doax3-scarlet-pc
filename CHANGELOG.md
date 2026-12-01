@@ -17,6 +17,8 @@ Changes since the 2026-10-26 package:
 
 Commits: 87e977a audio: implement libSceNgs2 + libSceAudiodec (decoder + mixer) · 2cd6ab7 content: log skipped add-ons (category/content-id/duplicate) · 254a032 ngs2: fix log_lock self-deadlock in Audiodec create; DeleteDecoder NID · cdf4ea7 ngs2: Audiodec Decode/Delete receive the ctrl pointer in arg2 · ff2379d pad: implement motion sensor (SDL gyro + accelerometer) for scePad · ca57b30 ngs2: honor per-port volume, return the stored matrix, add param diagnostics (#7) · 0d06123 docs: describe audio, add-on logging and motion sensor changes · cafaa72 gpu: THEORDER_HEADLESS=1 renders to offscreen images without a window · a4ecb1b packaging: record the audio, motion and headless fixes in the Steam Deck package manifest · 9a61a63 packaging: refuse a GPU build tree configured without the path map · 3cd58ed Source hygiene: drop tool-name references from the notes, the FSR patch trailer and the ignore list
 
+After the package: c311652 gpu: THEORDER_HEADLESS_DUMP captures presented frames offscreen (creating `<dir>/trigger` writes `<dir>/frame_<n>.bmp`; shows which scene a scripted headless run reached). Build-host tooling only.
+
 ## Native Windows candidate — 2026-12-01
 
 Release [windows-native-2026.12.01](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/windows-native-2026.12.01) · source [3ac1637](https://github.com/negroISO/doax3-scarlet-pc/tree/3ac16370bccd13fafb509f8eb282a955512fff1c) · host `theorder-probe.exe`
