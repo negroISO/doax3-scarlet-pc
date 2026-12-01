@@ -103,7 +103,11 @@ static void find_addons(const char *dir) {
         const char *category=sfo_string(sfo,size,"CATEGORY");
         const char *content_id=sfo_string(sfo,size,"CONTENT_ID");
         const char *title=sfo_string(sfo,size,"TITLE");
-        if (!category || strcmp(category,"ac") || !content_id) continue;
+        if (!category || strcmp(category,"ac") || !content_id) {
+            fprintf(stderr,"Runtime: skipping add-on %s: CATEGORY=%s, CONTENT_ID=%s\n",
+                    e->d_name, category ? category : "(none)", content_id ? content_id : "(none)");
+            continue;
+        }
         /* Standard PS4 content IDs have a 20-byte prefix and a 16-byte label.
          * Never truncate a malformed ID into another installed add-on's label. */
         if (strlen(content_id)!=LABEL_OFFSET+16 || content_id[LABEL_OFFSET-1]!='-') {
@@ -113,7 +117,10 @@ static void find_addons(const char *dir) {
         int duplicate=0;
         for (unsigned i=0;i<addon_count;++i)
             duplicate|=!strcmp(addons[i].label,content_id+LABEL_OFFSET);
-        if (duplicate) continue;
+        if (duplicate) {
+            fprintf(stderr,"Runtime: skipping add-on %s: duplicate label %s\n", e->d_name, content_id+LABEL_OFFSET);
+            continue;
+        }
         if (addon_count==MAX_ADDONS) {
             fprintf(stderr,"STOP: more than %u installed add-ons; refusing a partial content list\n",MAX_ADDONS);
             closedir(d); exit(21);
@@ -122,6 +129,8 @@ static void find_addons(const char *dir) {
         memset(a,0,sizeof(*a));
         snprintf(a->label,sizeof(a->label),"%s",content_id+LABEL_OFFSET);
         snprintf(a->title,sizeof(a->title),"%s",title ? title : "");
+        /* The game appends the label itself (/addcontN/<label>/package_data.bin), so mount the flat
+         * outer dir; the nested payload then resolves as addcont/<label>/<label>/... */
         snprintf(a->host,sizeof(a->host),"%s/%s",dir,e->d_name);
         ++addon_count;
     }
