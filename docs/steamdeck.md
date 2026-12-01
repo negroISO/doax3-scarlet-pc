@@ -1,13 +1,14 @@
 # Native Steam Deck package
 
 This is a Linux x86-64/Vulkan application for SteamOS, with the current async
-shader, opaque-draw/pool, profiler and lighting-clear fixes. It uses native
+shader, opaque-draw/pool, profiler and lighting-clear fixes, the libSceNgs2/libSceAudiodec
+audio path and SDL3 controller motion. It uses native
 rendering at 1920×1080 with a 30 FPS cap. **No Proton, frame generation or NR.**
 Steam Deck graphics, performance and controls still require testing on hardware.
 
 ## Minimal setup
 
-[Download the native candidate](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/steamdeck-native-2026.10.26).
+[Download the native candidate](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/steamdeck-native-2026.12.01).
 The TAR.GZ and ZIP contain the same app. Checksum files accompany both.
 
 1. Switch to Desktop Mode once and extract the complete native archive.
@@ -70,4 +71,5 @@ Recorded checks and hardware limits: [steamdeck-validation.json](steamdeck-valid
 Each app includes `share/source-version.json`, dependency locks, notices,
 `LICENSE` and `SOURCES.txt`. The source revision links to the corresponding
 public repository snapshot. Build-machine paths are removed from compiled
-source-location strings and proprietary inputs are rejected during bundling.
+source-location strings, SDK prefixes inside the bundled libraries are relocated,
+and proprietary inputs are rejected during bundling.

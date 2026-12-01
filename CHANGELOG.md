@@ -2,6 +2,21 @@
 
 Releases are published under [Releases](https://github.com/negroISO/doax3-scarlet-pc/releases). Each entry lists the host build, the source commit, what changed and the commits it contains. Game data is never included in a release.
 
+## Native Steam Deck candidate — 2026-12-01
+
+Release [steamdeck-native-2026.12.01](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/steamdeck-native-2026.12.01) · source [3cd58ed](https://github.com/negroISO/doax3-scarlet-pc/tree/3cd58ed6f22244025a1bdb29508c7ef35faca68c) · host `theorder-probe` (Linux x86-64)
+
+Linux native build of the current source, packaged with `source/packaging/steamdeck/bundle.py`: frozen launcher and installer, the stripped host and GPU library, and 71 bundled libraries with their SDK prefixes relocated to `/usr`. `share/source-version.json` in the package records the source revision and included fixes. Needs your own extracted base + 01.08 update and system modules.
+
+Changes since the 2026-10-26 package:
+
+- **Audio, mixer, controller motion and add-on logging** as in the Windows candidate above; the runtime code is shared and identical on both platforms.
+- **Headless presentation.** `THEORDER_HEADLESS=1` renders to offscreen images through SDL's dummy video driver, so a display-less machine can run the game for smoke tests and frame-time measurements; `THEORDER_PAD_FILE` scripts the input.
+- **Build.** The Linux build script refuses a GPU build tree configured without the path map, which had left absolute build-directory paths in the library's source-location strings; the bundler relocates SDK prefixes inside every bundled library and records the conda-pack version.
+- **Validation.** `verify-package.py` and `check-isolated.sh` pass on the package: install to a path with spaces, frozen CPU/Tcl startup, desktop entry, archive integrity, GLIBC at most 2.34, and a Vulkan submit/readback with the build SDK hidden. The packaged host ran headless on a Linux build machine with a Pascal GPU: title scene at a stable 30.0 FPS with the cap and about 585 FPS uncapped, no faults. Not tested on Steam Deck hardware; Linux audio was only exercised through the machine's silent timer backend. Details: [docs/steamdeck-validation.json](docs/steamdeck-validation.json).
+
+Commits: 87e977a audio: implement libSceNgs2 + libSceAudiodec (decoder + mixer) · 2cd6ab7 content: log skipped add-ons (category/content-id/duplicate) · 254a032 ngs2: fix log_lock self-deadlock in Audiodec create; DeleteDecoder NID · cdf4ea7 ngs2: Audiodec Decode/Delete receive the ctrl pointer in arg2 · ff2379d pad: implement motion sensor (SDL gyro + accelerometer) for scePad · ca57b30 ngs2: honor per-port volume, return the stored matrix, add param diagnostics (#7) · 0d06123 docs: describe audio, add-on logging and motion sensor changes · cafaa72 gpu: THEORDER_HEADLESS=1 renders to offscreen images without a window · a4ecb1b packaging: record the audio, motion and headless fixes in the Steam Deck package manifest · 9a61a63 packaging: refuse a GPU build tree configured without the path map · 3cd58ed Source hygiene: drop tool-name references from the notes, the FSR patch trailer and the ignore list
+
 ## Native Windows candidate — 2026-12-01
 
 Release [windows-native-2026.12.01](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/windows-native-2026.12.01) · source [3ac1637](https://github.com/negroISO/doax3-scarlet-pc/tree/3ac16370bccd13fafb509f8eb282a955512fff1c) · host `theorder-probe.exe`
