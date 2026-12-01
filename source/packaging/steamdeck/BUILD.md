@@ -76,7 +76,9 @@ actual Steam Deck test is claimed. Windows rebuild and motion checks still pass.
 With `THEORDER_HEADLESS=1` the host renders to offscreen images through SDL's
 dummy video driver, so a display-less build machine can run a prepared game (pad
 input scripted through `THEORDER_PAD_FILE`) for startup smoke tests and frame-time
-measurements. That is a build-host check, not a Steam Deck result.
+measurements. That is a build-host check, not a Steam Deck result. With `THEORDER_HEADLESS_DUMP=<dir>`
+also set, creating the file `<dir>/trigger` captures the next presented frame as `<dir>/frame_<n>.bmp`,
+which shows which scene a scripted run reached.
 
 The native target keeps the original 1920x1080 scene render and 30 FPS pacing.
 The Deck's 1280x800 display does not automatically reduce guest rendering cost.

@@ -2,8 +2,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <format>
 #include <limits>
 #include "common/assert.h"
 #include "common/logging/log.h"
@@ -31,6 +35,17 @@ static bool Headless() {
         return value && std::atoi(value) != 0;
     }();
     return enabled;
+}
+
+// port: THEORDER_HEADLESS_DUMP=<dir>: headless frame capture for build-host checks. Creating the file
+// <dir>/trigger captures the next presented frame: the display image is copied to a host buffer in
+// the present command stream and written as <dir>/frame_<n>.bmp once that submission has completed.
+static std::string DumpDirectory() {
+    static const std::string dir = [] {
+        const char* value = std::getenv("THEORDER_HEADLESS_DUMP");
+        return value && *value ? std::string(value) : std::string();
+    }();
+    return dir;
 }
 
 Swapchain::Swapchain(const Instance& instance_, const Frontend::WindowSDL& window_)
@@ -370,6 +385,13 @@ void Swapchain::Destroy() {
         owned_memory.clear();
         owned_images.clear();
         acquire_pending.clear();
+        if (dump_buffer) {
+            device.destroyBuffer(dump_buffer);
+            device.freeMemory(dump_memory);
+            dump_buffer = vk::Buffer{};
+            dump_memory = vk::DeviceMemory{};
+            dump_pending = false;
+        }
     }
 
     if (swapchain) {
@@ -501,6 +523,157 @@ void Swapchain::SetupImages() {
         SetObjectName(device, images[i], "Swapchain Image {}", i);
         SetObjectName(device, images_view[i], "Swapchain ImageView {}", i);
     }
+}
+
+bool Swapchain::DumpRequested() {
+    const std::string dir = DumpDirectory();
+    if (!Headless() || dir.empty() || dump_pending) {
+        return false;
+    }
+    const std::string trigger = dir + "/trigger";
+    if (!std::filesystem::exists(trigger)) {
+        return false;
+    }
+    std::error_code error;
+    std::filesystem::remove(trigger, error);
+    return true;
+}
+
+void Swapchain::CreateDumpBuffer() {
+    vk::Device device = instance.GetDevice();
+    if (dump_buffer) {
+        device.destroyBuffer(dump_buffer);
+        device.freeMemory(dump_memory);
+        dump_buffer = vk::Buffer{};
+        dump_memory = vk::DeviceMemory{};
+    }
+    const vk::BufferCreateInfo buffer_info{
+        .size = vk::DeviceSize(extent.width) * extent.height * 4,
+        .usage = vk::BufferUsageFlagBits::eTransferDst,
+        .sharingMode = vk::SharingMode::eExclusive,
+    };
+    auto [buffer_result, buffer] = device.createBuffer(buffer_info);
+    ASSERT_MSG(buffer_result == vk::Result::eSuccess, "Failed to create the headless dump buffer: {}",
+               vk::to_string(buffer_result));
+    dump_buffer = buffer;
+    const vk::MemoryRequirements requirements = device.getBufferMemoryRequirements(dump_buffer);
+    const vk::PhysicalDeviceMemoryProperties properties = instance.GetMemoryProperties();
+    const vk::MemoryPropertyFlags wanted =
+        vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
+    u32 memory_type = 0;
+    for (u32 t = 0; t < properties.memoryTypeCount; ++t) {
+        if ((requirements.memoryTypeBits & (1u << t)) && (properties.memoryTypes[t].propertyFlags & wanted) == wanted) {
+            memory_type = t;
+            break;
+        }
+    }
+    const vk::MemoryAllocateInfo alloc_info = {
+        .allocationSize = requirements.size,
+        .memoryTypeIndex = memory_type,
+    };
+    auto [alloc_result, memory] = device.allocateMemory(alloc_info);
+    ASSERT_MSG(alloc_result == vk::Result::eSuccess, "Failed to allocate the headless dump buffer memory: {}",
+               vk::to_string(alloc_result));
+    dump_memory = memory;
+    ASSERT_MSG(device.bindBufferMemory(dump_buffer, dump_memory, 0) == vk::Result::eSuccess,
+               "Failed to bind the headless dump buffer memory");
+    dump_extent = extent;
+    SetObjectName(device, dump_buffer, "Headless Dump Buffer");
+}
+
+// Presenter thread, after the frame was blitted into the display image (eTransferDstOptimal). The image
+// is transitioned to transfer source for the copy and back, so the presenter's own barrier to the
+// present layout still finds it in eTransferDstOptimal.
+void Swapchain::RecordDump(vk::CommandBuffer cmdbuf, const vk::ImageSubresourceRange& color_range) {
+    vk::Device device = instance.GetDevice();
+    if (!dump_buffer || dump_extent.width != extent.width || dump_extent.height != extent.height) {
+        if (device.waitIdle() != vk::Result::eSuccess) {
+            LOG_WARNING(Render_Vulkan, "Waiting for the device before creating the dump buffer failed");
+        }
+        CreateDumpBuffer();
+    }
+    const vk::ImageMemoryBarrier to_read{
+        .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
+        .dstAccessMask = vk::AccessFlagBits::eTransferRead,
+        .oldLayout = vk::ImageLayout::eTransferDstOptimal,
+        .newLayout = vk::ImageLayout::eTransferSrcOptimal,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = images[image_index],
+        .subresourceRange = color_range,
+    };
+    cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eTransfer,
+                           vk::DependencyFlagBits::eByRegion, {}, {}, to_read);
+    const vk::BufferImageCopy region{
+        .imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+        .imageExtent = {extent.width, extent.height, 1},
+    };
+    cmdbuf.copyImageToBuffer(images[image_index], vk::ImageLayout::eTransferSrcOptimal, dump_buffer, {region});
+    const vk::ImageMemoryBarrier to_write{
+        .srcAccessMask = vk::AccessFlagBits::eTransferRead,
+        .dstAccessMask = vk::AccessFlagBits::eTransferWrite,
+        .oldLayout = vk::ImageLayout::eTransferSrcOptimal,
+        .newLayout = vk::ImageLayout::eTransferDstOptimal,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = images[image_index],
+        .subresourceRange = color_range,
+    };
+    const vk::MemoryBarrier to_host{
+        .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
+        .dstAccessMask = vk::AccessFlagBits::eHostRead,
+    };
+    cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eTransfer,
+                           vk::DependencyFlagBits::eByRegion, {}, {}, to_write);
+    cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost,
+                           vk::DependencyFlagBits::eByRegion, to_host, {}, {});
+    dump_pending = true;
+}
+
+// Presenter thread, before the next frame is acquired: the submission that recorded the copy has
+// completed once the device is idle (a capture happens on request only, so the wait is acceptable).
+void Swapchain::FlushDump() {
+    if (!dump_pending) {
+        return;
+    }
+    vk::Device device = instance.GetDevice();
+    if (device.waitIdle() != vk::Result::eSuccess) {
+        LOG_WARNING(Render_Vulkan, "Waiting for the device before a headless dump failed");
+    }
+    const size_t bytes = size_t(dump_extent.width) * dump_extent.height * 4;
+    std::vector<u8> pixels(bytes);
+    auto [map_result, mapped] = device.mapMemory(dump_memory, 0, VK_WHOLE_SIZE);
+    ASSERT_MSG(map_result == vk::Result::eSuccess, "Mapping the headless dump buffer failed: {}",
+               vk::to_string(map_result));
+    std::memcpy(pixels.data(), mapped, bytes);
+    device.unmapMemory(dump_memory);
+    // BGRA rows as stored top-down: a 32-bit BMP with a negative height keeps them unchanged.
+    std::array<u8, 54> header{};
+    const auto put = [&header](size_t at, u32 value, size_t count) {
+        for (size_t i = 0; i < count; ++i) {
+            header[at + i] = u8(value >> (8 * i));
+        }
+    };
+    header[0] = 'B';
+    header[1] = 'M';
+    put(2, u32(sizeof(header) + bytes), 4);
+    put(10, u32(sizeof(header)), 4);
+    put(14, 40, 4);
+    put(18, dump_extent.width, 4);
+    put(22, u32(-s32(dump_extent.height)), 4);
+    put(26, 1, 2);
+    put(28, 32, 2);
+    put(34, u32(bytes), 4);
+    const std::string path = std::format("{}/frame_{}.bmp", DumpDirectory(), ++dump_sequence);
+    if (FILE* file = std::fopen(path.c_str(), "wb")) {
+        std::fwrite(header.data(), 1, header.size(), file);
+        std::fwrite(pixels.data(), 1, pixels.size(), file);
+        std::fclose(file);
+        std::printf("Swapchain: headless frame %u written to %s\n", dump_sequence, path.c_str());
+    } else {
+        LOG_WARNING(Render_Vulkan, "Cannot write the headless frame {}", path);
+    }
+    dump_pending = false;
 }
 
 } // namespace Vulkan

@@ -747,6 +747,9 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         swapchain.Recreate(window.GetWidth(), window.GetHeight());
     }
 
+    // port: headless frame capture (THEORDER_HEADLESS_DUMP); no-op otherwise.
+    swapchain.FlushDump();
+
     if (!swapchain.AcquireNextImage()) {
         swapchain.Recreate(window.GetWidth(), window.GetHeight());
         if (!swapchain.AcquireNextImage()) {
@@ -823,6 +826,10 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
                          MakeImageBlitPicture(s32(frame->width), s32(frame->height), picture,
                                               s32(extent.width), s32(extent.height)),
                          vk::Filter::eLinear);
+        // port: headless frame capture: the display image without the overlay (THEORDER_HEADLESS_DUMP).
+        if (swapchain.DumpRequested()) {
+            swapchain.RecordDump(cmdbuf, color_range);
+        }
         // port: the settings menu / FPS counter over the frame, at display resolution.
         const bool overlay = PortOverlay::Visible();
         const std::array post_barriers{

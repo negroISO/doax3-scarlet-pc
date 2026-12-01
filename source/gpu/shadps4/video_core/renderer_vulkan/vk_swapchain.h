@@ -92,6 +92,14 @@ public:
         return needs_hdr;
     }
 
+    /// port: headless frame capture (THEORDER_HEADLESS_DUMP=<dir>). Creating the file <dir>/trigger
+    /// makes the next presented frame copy the display image into a host buffer (RecordDump, recorded
+    /// in the present command stream); FlushDump writes it as <dir>/frame_<n>.bmp once that
+    /// submission has completed. Both are no-ops unless THEORDER_HEADLESS=1 is set.
+    bool DumpRequested();
+    void RecordDump(vk::CommandBuffer cmdbuf, const vk::ImageSubresourceRange& color_range);
+    void FlushDump();
+
 private:
     /// Selects the best available swapchain image format
     void FindPresentFormat();
@@ -115,6 +123,9 @@ private:
     /// images on a display-less machine; Present then only records a fence for the next acquire.
     void CreateOwnedImages();
 
+    /// port: headless frame capture. (Re)allocates the host-visible buffer for one display image.
+    void CreateDumpBuffer();
+
 private:
     const Instance& instance;
     const Frontend::WindowSDL& window;
@@ -132,6 +143,11 @@ private:
     std::vector<vk::Image> owned_images;      ///< headless: the images behind `images`
     std::vector<vk::DeviceMemory> owned_memory;
     std::vector<char> acquire_pending;        ///< headless: an acquire fence was recorded and not yet waited
+    vk::Buffer dump_buffer{};                 ///< headless: the last requested display image copy
+    vk::DeviceMemory dump_memory{};
+    vk::Extent2D dump_extent{};
+    bool dump_pending = false;                ///< headless: a copy was recorded and not yet written
+    u32 dump_sequence = 0;
     std::vector<vk::Semaphore> present_ready;
     /// port: one acquire fence per frame slot. AcquireNextImage() waits it on the host before the
     /// image is used, which makes "the previous presentation of this image has finished" explicit
