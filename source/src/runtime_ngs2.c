@@ -577,6 +577,15 @@ static int dec_lookup(uint64_t arg) {
     for (int i = 1; i < 256; ++i) if (dec_ctrl[i] == arg && dec9[i]) return i;
     return -1;
 }
+/* The game invokes Decode/Delete as (0, ctrl, ...): the ctrl pointer CreateDecoder received arrives
+ * in the second argument. Accept either position and return the resolved ctrl pointer. */
+static int dec_lookup_args(uint64_t a, uint64_t b, uint64_t *ctrl) {
+    int h = dec_lookup(a);
+    if (h >= 0) { *ctrl = a; return h; }
+    h = b ? dec_lookup(b) : -1;
+    if (h >= 0) *ctrl = b;
+    return h;
+}
 /* sceAudiodecCreateDecoder(ctrl, type, opt): ctrl = { param*, bsi*, au*, pcm* }. Returns 0 on
  * success (the game passes the same ctrl pointer to every later call); also builds an ATRAC9
  * decoder and fills the BSI info the game reads back. */
@@ -613,10 +622,10 @@ static ABI int32_t audiodec_create(uint64_t a, uint64_t b, uint64_t c) {
 static ABI int32_t audiodec_decode_k(uint64_t arg1, uint64_t arg2, uint64_t arg3) {
     int trace = begin(F_DEC_DECODE);
     if (trace) { log_call(F_DEC_DECODE, arg1, arg2, arg3, 0, 0); }
-    int h = dec_lookup(arg1);
     uint64_t ctrl = arg1;
+    int h = dec_lookup_args(arg1, arg2, &ctrl);
     if (h < 0) {
-        if (trace) { printf("Ngs2: Audiodec decode: dec_lookup(0x%llx) FAILED (no decoder for this arg)\n", (unsigned long long)arg1); log_end(); }
+        if (trace) { printf("Ngs2: Audiodec decode: no decoder for (0x%llx, 0x%llx)\n", (unsigned long long)arg1, (unsigned long long)arg2); log_end(); }
         return (int32_t)0x80630001;
     }
     if (trace) log_end();
@@ -650,9 +659,10 @@ static ABI int32_t audiodec_decode_k(uint64_t arg1, uint64_t arg2, uint64_t arg3
 }
 /* sceAudiodecDeleteDecoder(ctrl) (NID Tp+ZEy69mLk per ps4libdoc, not a stream restart): release the
  * decoder so a later CreateDecoder that reuses the ctrl pointer does not resolve to a stale slot. */
-static ABI int32_t audiodec_delete(uint64_t a) {
-    if (begin(F_DEC_DELETE)) { log_call(F_DEC_DELETE, a, 0, 0, 0, 0); log_end(); }
-    int h = dec_lookup(a);
+static ABI int32_t audiodec_delete(uint64_t a, uint64_t b) {
+    if (begin(F_DEC_DELETE)) { log_call(F_DEC_DELETE, a, b, 0, 0, 0); log_end(); }
+    uint64_t ctrl;
+    int h = dec_lookup_args(a, b, &ctrl);
     if (h < 0) return (int32_t)0x80630001;
     if (dec9[h]) Atrac9ReleaseHandle(dec9[h]);
     dec9[h] = NULL; dec_ctrl[h] = 0; dec9count[h] = 0;
