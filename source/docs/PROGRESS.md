@@ -361,8 +361,8 @@ one (docs/ENGINE_RE.md, "Decompiling with REA"), imported with the System V conv
 with the REA CLI: `main` decompiles with its imports named (`memset`, `__stack_chk_fail`) after a
 12-minute first analysis. Two setup problems: `npx rea-agents@6.5.0` ran a global `npm link` of a
 source build without the Windows native addon (the published package is now in
-`<developer-tools>/rea`), and Claude Code's first start of the server timed out while npx was
-downloading it. The MCP entry now runs that package (Claude Code reaches the tools).
+`<developer-tools>/rea`), and the agent session's first start of the server timed out while npx was
+downloading it. The MCP entry now runs that package (the agent reaches the tools).
 
 **Black triangle, hypothesis dropped:** the fullscreen vertex buffer is not rewritten every
 frame. `THEORDER_WATCH=<hex address>:<bytes>` (new diagnostic, runtime_memory.c) saw the 60 bytes
@@ -567,7 +567,7 @@ FPS run); the intro holds 60, the 3D prologue 45-58 FPS: the GPU thread is 77-93
   `THEORDER_VK_VALIDATION=1 VK_ADD_LAYER_PATH='C:\msys64\clang64\bin' VK_LOADER_LAYERS_ENABLE='*validation*'`.
   Count the VUIDs before and after a change; it found most of the bugs below in minutes.
 - Game dump: `<extracted-game>/CUSA00035`. One game run reserves ~6 GB of RAM;
-  a background batch was stopped once by Claude Code for low system memory.
+  a background batch was stopped once by the agent session for low system memory.
 
 **Fixed and verified (uncommitted)**
 1. NVIDIA driver crashes (`nvoglv64.dll+0xe1a0a0` / `+0xee8804`, null reads at 0x130/0x134, on
