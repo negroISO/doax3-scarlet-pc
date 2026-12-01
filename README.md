@@ -5,10 +5,18 @@ targeting **CUSA14173, version 01.08**. Original x86-64 guest code runs through
 the inherited native runtime; the shadPS4 graphics core translates GPU commands
 and shaders to Vulkan.
 
+## Downloads
+
+- [Windows x64 candidate](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/windows-native-2026.12.01) includes a prebuilt host. Open **Assets** and download the ZIP.
+- [Steam Deck native candidate](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/steamdeck-native-2026.12.01) includes a Desktop Mode installer. Open **Assets** and download the TAR.GZ or ZIP.
+
+Both candidates require your own matching game data and system modules. [All prereleases](https://github.com/negroISO/doax3-scarlet-pc/releases)
+
 This repository contains source, portable launch/build
-tools, documentation and selected smoke-test screenshots. **Build the host before
-running.** Game packages/data, firmware, compiled game images, saves, shader
-caches, proprietary DLSS DLLs and the DLSS SDK are supplied separately.
+tools, documentation and selected smoke-test screenshots. **Build the host
+before running from a source checkout.** Game packages/data, firmware, compiled
+game images, saves, shader caches, proprietary DLSS DLLs and the DLSS SDK are
+supplied separately.
 
 Validated scenes include the rotating title island/menu and animated Relax
 scenes, including native neural rendering with depth and camera/object motion.
