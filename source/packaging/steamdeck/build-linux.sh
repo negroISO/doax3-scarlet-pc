@@ -36,6 +36,12 @@ export THEORDER_LTO=OFF THEORDER_PGO=off THEORDER_BUILD_JOBS=3
 # Keep build-machine directory names out of compiled source-location strings.
 export CFLAGS="${CFLAGS:+$CFLAGS }-ffile-prefix-map=$workspace=/usr/src/doax3"
 export CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }-ffile-prefix-map=$workspace=/usr/src/doax3"
+# CMake takes CFLAGS/CXXFLAGS only when it first configures a build tree. A source/out
+# configured without the map would embed the build-machine path in every __FILE__ string.
+if [[ -f out/gpu/CMakeCache.txt ]] && ! grep -qF -- "-ffile-prefix-map=$workspace=" out/gpu/CMakeCache.txt; then
+    echo 'source/out/gpu was configured without the path map; remove source/out or stage a new workspace (BUILD.md).' >&2
+    exit 1
+fi
 # build.sh applies the source's FSR patches before configuring and uses the
 # portable CPU flags supplied by the SDK. One configure avoids duplicate builds.
 bash build.sh
