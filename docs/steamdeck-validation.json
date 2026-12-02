@@ -1,11 +1,11 @@
 {
-  "date": "2026-12-01",
+  "date": "2026-12-02",
   "status": "BUILD_AND_PACKAGE_CHECKS_PASS",
   "edition": "Scarlet",
-  "source_revision": "3cd58ed6f22244025a1bdb29508c7ef35faca68c",
-  "release_tag": "steamdeck-native-2026.12.01",
+  "source_revision": "c580e42f90b73286154c121e0a22d659695f9d48",
+  "release_tag": "steamdeck-native-2026.12.02",
   "platform": "native-linux-x86_64",
-  "native_runtime_sha256": "2f1a468ac8fbb83911b9ed63fcafd28e66bee7ca430c3eebcc0412fc2e56f015",
+  "native_runtime_sha256": "ff2164aeca4a40d3a4ca1950d0279ff290e0e34e9bd3c08263ead3e804e28b9e",
   "linked_game_image_sha256": "40b0ed022232c6f462fcd12d3a49b92a293ccf60fe5580d070443791940be9a7",
   "maximum_required_glibc_symbol": "2.34",
   "bundled_dependency_libraries": 71,
@@ -34,7 +34,7 @@
     "build_paths_in_compiled_source_locations": "PASS: prefix-mapped at build time; SDK prefixes relocated to /usr in every bundled library",
     "private_paths_identifiers_and_tool_names_in_package_files": "PASS: all package files scanned",
     "game_firmware_windows_binary_payload_exclusion": "PASS",
-    "headless_title_scene_run": "PASS: packaged host, THEORDER_HEADLESS=1, 30.0 FPS with the cap (worst frame 33.4 ms), about 585 FPS uncapped over 60 s, no faults"
+    "headless_title_scene_run": "PASS: packaged host, THEORDER_HEADLESS=1, 30 FPS cap held (audio on the build host runs through the silent timer backend, so the audio routing was validated on the Windows build with per-grain level logging)"
   },
   "limits": [
     "No actual Steam Deck was connected for testing.",

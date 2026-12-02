@@ -2,6 +2,12 @@
 
 Releases are published under [Releases](https://github.com/negroISO/doax3-scarlet-pc/releases). Each entry lists the host build, the source commit, what changed and the commits it contains. Game data is never included in a release.
 
+## Native Steam Deck candidate — 2026-12-02
+
+Release [steamdeck-native-2026.12.02](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/steamdeck-native-2026.12.02) · source [c580e42](https://github.com/negroISO/doax3-scarlet-pc/tree/c580e42f90b73286154c121e0a22d659695f9d48) · host `theorder-probe` (Linux x86-64)
+
+The 2026-12-01 package rebuilt with the audio routing fix (see the Windows candidate above); same layout, bundler and checks (verify-package.py, isolated Vulkan check, GLIBC ≤ 2.34, no build-machine paths). Linux audio was only exercised through the build machine's silent backend; the routing itself was validated on the Windows build.
+
 ## Native Steam Deck candidate — 2026-12-01
 
 Release [steamdeck-native-2026.12.01](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/steamdeck-native-2026.12.01) · source [3cd58ed](https://github.com/negroISO/doax3-scarlet-pc/tree/3cd58ed6f22244025a1bdb29508c7ef35faca68c) · host `theorder-probe` (Linux x86-64)
