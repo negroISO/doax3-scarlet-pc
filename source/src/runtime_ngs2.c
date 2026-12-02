@@ -47,6 +47,9 @@ typedef struct {
     uint64_t data, user;
     uint32_t size, samples, left, skip, in_off, frames_done;
     int super_remain;
+    uint32_t repeats;      /* SceNgs2WaveformBlock.numRepeats: 0xffffffff loops the block forever */
+    uint8_t exit_loop;     /* ExitLoop param: finish the current pass, then stop */
+    uint32_t skip0;       /* numSkipSamples as queued: applied again at every loop pass */
 } Blk;
 typedef struct {
     Blk q[16];
@@ -133,7 +136,7 @@ static void configure(void) {
     v = getenv("THEORDER_NGS2_AT9_GAIN");
     if (v) at9_gain = (float)strtod(v, NULL);
     v = getenv("THEORDER_NGS2_PARAMS");
-    if (v) params_log = atoi(v) != 0;
+    if (v) params_log = atoi(v);   /* 1: parameter/stream changes; 2: + per-grain level and routing lines, unbounded block log */
     configured = 1;
 }
 static int begin(int f) {
@@ -325,7 +328,13 @@ static int samp_render(Obj *v, uint32_t frames) {
             mixed = 1; channels = ch;
         }
         b->left -= take; done += out_take; s->decoded += take; s->bytes += (uint64_t)take * (bps ? bps : 2u * (ch ? ch : 1u));
-        if (!b->left) { ++s->head; --s->count; s->carry_n = s->carry_pos = 0; }
+        if (!b->left) {
+            if (b->repeats && !b->exit_loop) {   /* loop the block: the decoder keeps its overlap, so the join is seamless */
+                if (b->repeats != 0xffffffffu) --b->repeats;
+                b->left = b->samples; b->in_off = 0; b->frames_done = 0; b->skip = b->skip0; b->super_remain = s->dec ? s->info.superframeSize : 0;
+                s->carry_n = s->carry_pos = 0;
+            } else { ++s->head; --s->count; s->carry_n = s->carry_pos = 0; }
+        }
     }
     return mixed ? (int)channels : 0;
 }
@@ -582,14 +591,31 @@ static ABI int32_t ngs2_voice_control(uint64_t handle, const void *list) {
                     Samp *sp = samp_get(voice);
                     const int queued = sp && sp->count < 16;
                     if (queued) {
-                        sp->q[(sp->head + sp->count) % 16] = (Blk){ ptrs[1] + off, user, sz, smp, smp, skip, 0, 0, sp->dec ? sp->info.superframeSize : 0 };
+                        sp->q[(sp->head + sp->count) % 16] = (Blk){ ptrs[1] + off, user, sz, smp, smp, skip, 0, 0, sp->dec ? sp->info.superframeSize : 0, word8, 0, skip };
                         ++sp->count;
                     }
                     pthread_mutex_unlock(&lock);
                     if (params_log && (!queued || params_log >= 2 || blocks_shown++ < 80))
-                        printf("Ngs2: block %s %s off=%u size=%u samples=%u word8=%u skip=%u flags=%u nb=%u\n", voice_id(voice),
+                        printf("Ngs2: block %s %s off=%u size=%u samples=%u repeats=%u skip=%u flags=%u nb=%u\n", voice_id(voice),
                                queued ? "queued" : "DROPPED(queue full)", off, sz, smp, word8, skip, fl_nb[0], nb);
                 }
+            }
+        }
+        if (voice && (id & 0xffff0000u) == 0x40010000u && id != 0x40010000u && id != 0x40010001u) {
+            /* other sampler params: waveform address (02), frame offset (03), exit loop (04: finish the current pass),
+               pitch ratio (05: the game writes 1.0 to every voice), envelope, distortion, ... none of which change the
+               decoded samples at the values the game uses */
+            uint32_t w[2] = { 0, 0 }; safe_copy(w, p + 8, 8);
+            if (id == 0x40010004u) {
+                pthread_mutex_lock(&lock);
+                Samp *sp = samp_get(voice);
+                if (sp && sp->count) sp->q[sp->head % 16].exit_loop = 1;
+                pthread_mutex_unlock(&lock);
+            }
+            if (params_log) {   /* first few occurrences of each distinct id, so a rare exit-loop is still visible */
+                static uint32_t seen_id[16]; static unsigned seen_n[16]; unsigned k;
+                for (k = 0; k < 16 && seen_id[k] && seen_id[k] != id; ++k) {}
+                if (k < 16 && seen_n[k]++ < 4) { seen_id[k] = id; printf("Ngs2: param %s SAMPLER id=%x size=%u words=%08x %08x\n", voice_id(voice), id, size, w[0], w[1]); }
             }
         }
         if (voice && id == 0x40010000u && size >= 24) { /* sampler setup: waveform type, channels, rate, ATRAC9 config (big-endian u32) */
