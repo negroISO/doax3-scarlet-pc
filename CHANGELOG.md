@@ -19,6 +19,19 @@ Commits: 87e977a audio: implement libSceNgs2 + libSceAudiodec (decoder + mixer) 
 
 After the package: c311652 gpu: THEORDER_HEADLESS_DUMP captures presented frames offscreen (creating `<dir>/trigger` writes `<dir>/frame_<n>.bmp`; shows which scene a scripted headless run reached). Build-host tooling only.
 
+## Native Windows candidate — 2026-12-02
+
+Release [windows-native-2026.12.02](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/windows-native-2026.12.02) · source [6e5b879](https://github.com/negroISO/doax3-scarlet-pc/tree/6e5b879) · host `theorder-probe.exe`
+
+Same package layout as the 2026-12-01 candidate (prebuilt host, repository source, portable launch tools, MSYS2 CLANG64 runtime DLLs with `SOURCES.txt`), rebuilt with the audio routing fix.
+
+- **Audio routing.** Every sampler voice is routed through its seven output ports like NGS2: port volume × level matrix into the patched bus (submixer, reverb, mastering) or the system mix, busses in dependency order, only the ports the rack has. The previous mixer kept one matrix per voice, multiplied all port volumes together and copied unbound ports to the output at full volume, which is why the Voice and Music sliders did nothing, matrices for different ports overwrote each other (crackles) and several voices came out several times too loud ([Fortune issue #7](https://github.com/negroISO/doax3-fortune-pc/issues/7)).
+- **Levels.** Flat +3.5 dB makeup on the game's own gain structure (`THEORDER_NGS2_PCM_GAIN` / `THEORDER_NGS2_AT9_GAIN`, default 1.5) instead of ×3 / ×0.5; a headless scripted run through title and menus peaks at −11 dBFS with no clipping.
+- **Diagnostics.** `THEORDER_NGS2_PARAMS=1` logs volume, matrix, port-matrix and patch writes in full; `=2` adds per-grain level and routing lines and lifts the block log bound. `GetPortInfo`/`GetMatrixInfo` return the stored values.
+- Still open: beach ambience dropping out after a while (needs a `THEORDER_NGS2_PARAMS=2` log from the moment it stops); quieter voices during beach activities (please confirm with this build).
+
+Commits: a60a18d ngs2: log port matrices, patches, callbacks and unbounded stream blocks · 6e5b879 ngs2: route voices through their output ports (volume, matrix, patch) like NGS2
+
 ## Native Windows candidate — 2026-12-01
 
 Release [windows-native-2026.12.01](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/windows-native-2026.12.01) · source [3ac1637](https://github.com/negroISO/doax3-scarlet-pc/tree/3ac16370bccd13fafb509f8eb282a955512fff1c) · host `theorder-probe.exe`
