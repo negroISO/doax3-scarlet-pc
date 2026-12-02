@@ -453,7 +453,7 @@ static ABI int32_t ngs2_voice_control(uint64_t handle, const void *list) {
                         ++sp->count;
                     }
                     pthread_mutex_unlock(&lock);
-                    if (params_log && (!queued || blocks_shown++ < 80))
+                    if (params_log && (!queued || params_log >= 2 || blocks_shown++ < 80))
                         printf("Ngs2: block %s %s off=%u size=%u samples=%u word8=%u skip=%u flags=%u nb=%u\n", voice_id(voice),
                                queued ? "queued" : "DROPPED(queue full)", off, sz, smp, word8, skip, fl_nb[0], nb);
                 }
@@ -506,11 +506,21 @@ static ABI int32_t ngs2_voice_control(uint64_t handle, const void *list) {
                 }
             }
         }
-        if (voice && params_log && (id == 0x3u || id == 0x5u) && size >= 16) { /* {u32 a, u32 b}: first few only */
-            static unsigned shown3, shown5;
+        if (voice && params_log && id == 0x3u && size >= 16) { /* PortMatrix {port, matrixId}: which matrix a port uses */
             uint32_t w[2] = { 0, 0 };
-            if (safe_copy(w, p + 8, 8) && (id == 0x3u ? shown3++ < 8 : shown5++ < 4))
-                printf("Ngs2: param %s %s a=%u b=%u\n", voice_id(voice), id == 0x3u ? "PORTINFO" : "P5", w[0], w[1]);
+            if (safe_copy(w, p + 8, 8)) printf("Ngs2: param %s PORTMATRIX port=%u matrix=%d\n", voice_id(voice), w[0], (int32_t)w[1]);
+        }
+        if (voice && params_log && id == 0x5u && size >= 24) { /* Patch {port, destInputId, destHandle}: where a port's output goes */
+            uint32_t w[2] = { 0, 0 }; uint64_t dest = 0;
+            if (safe_copy(w, p + 8, 8) && safe_copy(&dest, p + 16, 8))
+                printf("Ngs2: param %s PATCH port=%u input=%u dest=%s\n", voice_id(voice), w[0], w[1],
+                       dest ? voice_id(as_obj(dest, K_VOICE)) : "(system output)");
+        }
+        if (voice && params_log && id == 0x7u && size >= 24) { /* Callback {handler, callbackData, flags}: block notifications */
+            uint64_t handler = 0, data = 0; uint32_t fl[2] = { 0, 0 };
+            if (safe_copy(&handler, p + 8, 8) && safe_copy(&data, p + 16, 8) && safe_copy(fl, p + 24, 8))
+                printf("Ngs2: param %s CALLBACK handler=%llx data=%llx flags=%u\n", voice_id(voice),
+                       (unsigned long long)handler, (unsigned long long)data, fl[0]);
         }
         if (voice && id == 0x6u && size >= 12) { /* voice event: payload 0 starts playing, anything else stops */
             uint32_t ev = 0;
@@ -558,9 +568,9 @@ static ABI int32_t ngs2_voice_state(uint64_t handle, void *out, uint64_t size) {
             }
             pthread_mutex_unlock(&lock);
             static unsigned state_log;
-            if (params_log && ++state_log % 60 == 0)
-                printf("Ngs2: state %s count=%u decoded=%llu bytes=%llu head=%llx\n", voice_id(voice), queued,
-                       (unsigned long long)dec, (unsigned long long)size_bytes, (unsigned long long)addr);
+            if (params_log && ++state_log % (params_log >= 2 ? 10 : 60) == 0)
+                printf("Ngs2: state %s count=%u decoded=%llu bytes=%llu head=%llx flags=%x\n", voice_id(voice), queued,
+                       (unsigned long long)dec, (unsigned long long)size_bytes, (unsigned long long)addr, voice_flag_bits(voice));
             safe_copy_out((char *)out + 8, &addr, 8);
             safe_copy_out((char *)out + 0x10, &dec, 8);
             safe_copy_out((char *)out + 0x18, &size_bytes, 8);
