@@ -29,6 +29,7 @@
 #include <pthread.h>
 #include <time.h>
 #include <stdarg.h>
+#include <math.h>
 #include "third_party/LibAtrac9/C/src/libatrac9.h"
 
 #define OBJ_MAGIC 0x3253474eu /* "NGS2" */
@@ -59,10 +60,22 @@ typedef struct {
     Atrac9CodecInfo info;
     unsigned carry_n, carry_pos;
     int16_t carry[2048];
-    float pvol[8];        /* per output port (param 0x2); 1.0 unless set */
-    uint8_t pvol_set[8];
-    uint32_t mtx_n;       /* volume matrix (param 0x1): the game writes 64 floats = 8x8 */
-    float mtx[64];
+    /* Output routing: one entry per output port. A port has a volume (param 0x2), a matrix
+     * (param 0x3 binds one of the voice's matrices; none = channels copied), and a patch
+     * destination (param 0x5; none = the system output). Matrices (param 0x1) are level tables
+     * per id: rows = input channels, columns = destination channels. */
+    float pvol[8];
+    int8_t pmatrix[8];
+    uint8_t any_bound;     /* the game bound at least one port to a matrix */
+    uint64_t pdest[8];
+    uint32_t pdest_in[8];
+    uint32_t mtx_n[8];
+    float mtx[8][64];
+    /* Bus voice (receives patched ports): the grain's accumulated input, 8 channels. */
+    float *acc;
+    uint32_t bus_channels;
+    uint8_t is_bus;
+    uint8_t acc_dirty;    /* bus received input since it was last routed */
 } Samp;
 typedef struct {
     uint32_t magic, kind, id, index;
@@ -70,7 +83,7 @@ typedef struct {
     uint32_t last_state_size;
     Samp *samp;
 } Obj;
-typedef struct { Obj base; Obj *voices[MAX_VOICES]; } RackObj;
+typedef struct { Obj base; Obj *voices[MAX_VOICES]; uint32_t max_ports; } RackObj;
 
 enum { F_SYS_QUERY, F_SYS_CREATE, F_SYS_DESTROY, F_SYS_RENDER, F_SYS_LOCK, F_SYS_UNLOCK,
        F_RACK_QUERY, F_RACK_CREATE, F_RACK_DESTROY, F_RACK_VOICE,
@@ -96,7 +109,7 @@ static uint32_t state_flags_override;
 static int state_mode = 1;         /* mix sampler voices into the render buffer */
 static int clock_enabled = 1;
 static uint32_t grain_samples = 256;
-static float pcm_gain = 3.0f, at9_gain = 0.5f;
+static float pcm_gain = 1.5f, at9_gain = 1.5f;   /* +3.5 dB makeup on the game's own gain structure */
 static int params_log;   /* THEORDER_NGS2_PARAMS=1: change log of volume/matrix/block/stream state (issue #7) */
 static RackObj *rack_list[32];
 static int rack_count;
@@ -202,8 +215,18 @@ static void fill_buffer_info(void *out, uint64_t size) {
     safe_store64((char *)out + 8, size);
 }
 static Samp *samp_get(Obj *v) {
-    if (!v->samp) v->samp = calloc(1, sizeof(Samp));
+    if (!v->samp) {
+        Samp *s = v->samp = calloc(1, sizeof(Samp));
+        if (s) {
+            for (int p = 0; p < 8; ++p) { s->pvol[p] = 1.0f; s->pmatrix[p] = -1; }
+        }
+    }
     return v->samp;
+}
+/* A voice that receives patched ports (or a mastering setup) keeps a per-grain input buffer. */
+static float *samp_acc(Samp *s) {
+    if (!s->acc) s->acc = calloc(1024u * 8u, sizeof(float));
+    return s->acc;
 }
 /* THEORDER_NGS2_PARAMS=1: compact change log of volume/matrix/port params, queued blocks and stream
  * progress, for issue #7 (voice volume, music mute, ambience fading). */
@@ -245,15 +268,17 @@ static uint32_t at9_pull(Samp *s, Blk *b, int16_t *out, uint32_t want) {
     return got;
 }
 /* One grain (SystemRender) of a sampler voice: consumes `frames` samples from its queued blocks
- * and adds them to the 8-channel float mix. PCM blocks (bytes/sample = 2*channels, channels 1/2/6/8)
- * and ATRAC9 voices (type 0x40). Called with `lock` held. */
+ * into the interleaved channel buffer `vbuf` (PCM blocks: bytes/sample = 2*channels, channels
+ * 1/2/6/8; ATRAC9 voices: type 0x40). Returns the channel count, 0 when nothing was rendered.
+ * Called with `lock` held. */
 static float last_mix_peak;
 static unsigned last_mix_channels;
-static int samp_mix(Obj *v, float *mix, uint32_t frames) {
+static float vbuf[1024 * 8];
+static int samp_render(Obj *v, uint32_t frames) {
     Samp *s = v->samp;
     if (!s) return 0;
     static int16_t tmp[1024 * 8];
-    uint32_t done = 0; int mixed = 0;
+    uint32_t done = 0; int mixed = 0; unsigned channels = 0;
     while (done < frames && s->count) {
         Blk *b = &s->q[s->head % 16];
         const uint32_t k = (s->dec && (s->wrate == 24000 || s->wrate == 12000)) ? 48000u / s->wrate : 1u;
@@ -287,28 +312,65 @@ static int samp_mix(Obj *v, float *mix, uint32_t frames) {
         }
         if (ch && got) {
             const float g = s->dec ? at9_gain : pcm_gain;
-            float vol = 1.0f;   /* product of the output-port gains the game set (param 0x2), any port, PCM or ATRAC9 */
-            for (int pi = 0; pi < 8; ++pi) if (s->pvol_set[pi]) vol *= s->pvol[pi];
-            const float gv = g * vol;
-            const uint32_t cols = (s->dec && s->mtx_n && ch && s->mtx_n % ch == 0 && s->mtx_n / ch <= 8) ? s->mtx_n / ch : 0;
             for (uint32_t i = 0; i < got; ++i) {
-                float *o = mix + (size_t)(done + i) * 8;
-                for (unsigned c = 0; c < ch && c < 8; ++c) {
-                    const float f = tmp[(size_t)i * ch + c] / 32768.0f * gv;
-                    if (cols) { for (uint32_t k2 = 0; k2 < cols; ++k2) o[k2] += f * s->mtx[(size_t)c * cols + k2]; }
-                    else if (ch == 1) { o[0] += f; o[1] += f; }
-                    else o[c] += f;
+                float *o = vbuf + (size_t)(done + i) * ch;
+                for (unsigned c = 0; c < ch; ++c) {
+                    const float f = tmp[(size_t)i * ch + c] / 32768.0f * g;
+                    o[c] = f;
                     const float a = f < 0 ? -f : f;
                     if (a > s->peak) s->peak = a;
                     if (a > last_mix_peak) last_mix_peak = a;
                 }
             }
-            mixed = 1; last_mix_channels = ch;
+            mixed = 1; channels = ch;
         }
         b->left -= take; done += out_take; s->decoded += take; s->bytes += (uint64_t)take * (bps ? bps : 2u * (ch ? ch : 1u));
         if (!b->left) { ++s->head; --s->count; s->carry_n = s->carry_pos = 0; }
     }
-    return mixed;
+    return mixed ? (int)channels : 0;
+}
+/* Applies a voice's output ports to one grain of `ch` interleaved channels: every port scales its
+ * input by the port volume, maps input channels to destination channels through the port's matrix
+ * (none: channels copied, mono to both fronts) and adds the result to the patched bus voice's
+ * input or, unpatched, to the 8-channel system mix. Called with `lock` held. */
+static void samp_route(Obj *v, const float *buf, int ch, uint32_t frames, float *mix) {
+    Samp *s = v->samp;
+    if (!s) return;
+    const Obj *rack = v->parent;
+    int ports = 8;
+    if (rack && rack->kind == K_RACK && (((const RackObj *)rack)->max_ports & 0x100u)) ports = ((const RackObj *)rack)->max_ports & 0xffu ? (int)(((const RackObj *)rack)->max_ports & 0xffu) : 1;
+    for (int p = 0; p < ports; ++p) {
+        const float gain = s->pvol[p];
+        if (gain == 0.0f) continue;
+        float *out = mix;
+        Obj *dest = s->pdest[p] ? as_obj(s->pdest[p], K_VOICE) : NULL;
+        if (dest && dest != v) {
+            Samp *ds = samp_get(dest);
+            float *acc = ds ? samp_acc(ds) : NULL;
+            if (acc) { ds->is_bus = 1; ds->acc_dirty = 1; out = acc; }
+        }
+        const int m = s->pmatrix[p];
+        uint32_t cols = 0; const float *mtx = NULL;
+        if (m >= 0) {
+            /* a bound matrix the game has not written yet (or one sized for other channel counts)
+             * is silent: the game binds all seven ports at init and writes only the ones in use */
+            if (!s->mtx_n[m] || s->mtx_n[m] % (uint32_t)ch || s->mtx_n[m] / (uint32_t)ch > 8) continue;
+            cols = s->mtx_n[m] / (uint32_t)ch; mtx = s->mtx[m];
+        } else if (s->any_bound) {
+            /* the game binds the ports it uses; once any port is bound, an unbound port is silent */
+            continue;
+        }
+        for (uint32_t f = 0; f < frames; ++f) {
+            const float *in = buf + (size_t)f * ch;
+            float *o = out + (size_t)f * 8;
+            for (int c = 0; c < ch; ++c) {
+                const float sample = in[c] * gain;
+                if (mtx) { for (uint32_t k2 = 0; k2 < cols; ++k2) o[k2] += sample * mtx[(size_t)c * cols + k2]; }
+                else if (ch == 1) { o[0] += sample; o[1] += sample; }
+                else if (c < 8) o[c] += sample;
+            }
+        }
+    }
 }
 
 /* ---- libSceNgs2 ---- */
@@ -347,25 +409,87 @@ static ABI int32_t ngs2_system_render(uint64_t handle, const void *info, uint32_
         if (runtime_memory_is_mapped((uintptr_t)buffer, size) && safe_zero(buffer, (size_t)size)) {
             pthread_mutex_lock(&lock); rendered_bytes += size; pthread_mutex_unlock(&lock);
         }
-        /* statemode: the first buffer (8 channels of float, one grain) receives the sampler voices' PCM. */
+        /* statemode: the first buffer (8 channels of float, one grain) receives the system mix:
+         * pass 1 renders every playing sampler voice and routes its ports into the bus voices
+         * (patched destinations) or the mix; pass 2 routes each bus voice's accumulated input
+         * through its own ports into the mix. */
         if (i == 0 && state_mode == 1 && grain_samples && grain_samples <= 1024 && size == (uint64_t)grain_samples * 8 * 4) {
             __atomic_add_fetch(&render_grains, 1, __ATOMIC_RELAXED);
             static float mix[1024 * 8];
-            int any = 0;
+            int any = 0; int voices_rendered = 0;
+            static unsigned stage_tick;   /* grains with audio; the stage lines print once per 375 */
             pthread_mutex_lock(&lock);
             memset(mix, 0, (size_t)size);
             for (int r = 0; r < rack_count; ++r)
                 for (int v = 0; v < MAX_VOICES; ++v) {
                     Obj *o = rack_list[r]->voices[v];
-                    if (o && o->samp && o->samp->count && o->samp->playing) any |= samp_mix(o, mix, grain_samples);
+                    if (o && o->samp && o->samp->acc) memset(o->samp->acc, 0, (size_t)grain_samples * 8 * sizeof(float));
                 }
-            const float peak = last_mix_peak; const unsigned chans = last_mix_channels;
+            for (int r = 0; r < rack_count; ++r)
+                for (int v = 0; v < MAX_VOICES; ++v) {
+                    Obj *o = rack_list[r]->voices[v];
+                    Samp *s = o ? o->samp : NULL;
+                    if (!s || !s->count || !s->playing) continue;
+                    const int ch = samp_render(o, grain_samples);
+                    if (ch) {
+                        if (params_log >= 2 && (stage_tick + 1u) % 375u == 0u) {
+                            float vp = 0; for (size_t k = 0; k < (size_t)grain_samples * (size_t)ch; ++k) { const float a = vbuf[k] < 0 ? -vbuf[k] : vbuf[k]; if (a > vp) vp = a; }
+                            char vid[32]; snprintf(vid, sizeof vid, "%s", voice_id(o));
+                            printf("Ngs2:   voice %s ch=%d raw %.3f vols %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f bound %d %d %d %d %d %d %d %d levels %u %u %u %u %u %u %u %u dest0=%s\n", vid, ch, vp,
+                                   s->pvol[0], s->pvol[1], s->pvol[2], s->pvol[3], s->pvol[4], s->pvol[5], s->pvol[6], s->pvol[7],
+                                   (int)s->pmatrix[0], (int)s->pmatrix[1], (int)s->pmatrix[2], (int)s->pmatrix[3], (int)s->pmatrix[4], (int)s->pmatrix[5], (int)s->pmatrix[6], (int)s->pmatrix[7],
+                                   s->mtx_n[0], s->mtx_n[1], s->mtx_n[2], s->mtx_n[3], s->mtx_n[4], s->mtx_n[5], s->mtx_n[6], s->mtx_n[7],
+                                   s->pdest[0] ? voice_id(as_obj(s->pdest[0], K_VOICE)) : "-");
+                        }
+                        samp_route(o, vbuf, ch, grain_samples, mix); any = 1; last_mix_channels = (unsigned)ch; ++voices_rendered;
+                    }
+                }
+            /* Busses feed busses (reverb -> submixer -> mastering): route each one once its input is
+             * complete, repeating until no bus received new input after it was routed. */
+            if (params_log >= 2 && (stage_tick + 1u) % 375u == 0u) {
+                float p1 = 0; for (size_t k = 0; k < (size_t)grain_samples * 8; ++k) { const float a = mix[k] < 0 ? -mix[k] : mix[k]; if (a > p1) p1 = a; }
+                printf("Ngs2:   after voices: mix peak %.3f\n", p1);
+            }
+            for (int sweep = 0; sweep < 8; ++sweep) {
+                int routed = 0;
+                for (int r = 0; r < rack_count; ++r)
+                    for (int v = 0; v < MAX_VOICES; ++v) {
+                        Obj *o = rack_list[r]->voices[v];
+                        Samp *s = o ? o->samp : NULL;
+                        if (s && s->is_bus && s->acc && s->acc_dirty) {
+                            if (params_log >= 2 && (stage_tick + 1u) % 375u == 0u) {
+                                float ap = 0; for (size_t k = 0; k < (size_t)grain_samples * 8; ++k) { const float a = s->acc[k] < 0 ? -s->acc[k] : s->acc[k]; if (a > ap) ap = a; }
+                                printf("Ngs2:   bus %s sweep=%d acc peak %.3f vols %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f matrix0=%d levels=%u\n", voice_id(o), sweep, ap,
+                                       s->pvol[0], s->pvol[1], s->pvol[2], s->pvol[3], s->pvol[4], s->pvol[5], s->pvol[6], s->pvol[7], (int)s->pmatrix[0], s->pmatrix[0] >= 0 ? s->mtx_n[s->pmatrix[0]] : 0u);
+                            }
+                            s->acc_dirty = 0; samp_route(o, s->acc, 8, grain_samples, mix); routed = 1;
+                            if (params_log >= 2 && (stage_tick + 1u) % 375u == 0u) {
+                                float p2 = 0; for (size_t k = 0; k < (size_t)grain_samples * 8; ++k) { const float a = mix[k] < 0 ? -mix[k] : mix[k]; if (a > p2) p2 = a; }
+                                printf("Ngs2:     -> mix peak now %.3f\n", p2);
+                            }
+                        }
+                    }
+                if (!routed) break;
+            }
+            if (any) ++stage_tick;
+            const float peak = last_mix_peak;
             pthread_mutex_unlock(&lock);
             if (any) {
-                for (size_t k = 0; k < (size_t)grain_samples * 8; ++k) mix[k] = mix[k] > 1.0f ? 1.0f : mix[k] < -1.0f ? -1.0f : mix[k];
+                float mix_peak = 0.0f;
+                for (size_t k = 0; k < (size_t)grain_samples * 8; ++k) {
+                    const float a = mix[k] < 0 ? -mix[k] : mix[k]; if (a > mix_peak) mix_peak = a;
+                    mix[k] = mix[k] > 1.0f ? 1.0f : mix[k] < -1.0f ? -1.0f : mix[k];
+                }
                 safe_copy_out(buffer, mix, (size_t)size);
-                static unsigned logged;
-                if (logged < 5) { ++logged; printf("Ngs2: mixed PCM into render buffer (%u channel source, peak so far %.3f)\n", chans, peak); fflush(stdout); }
+                static unsigned logged, grains_logged;
+                if (logged < 5) { ++logged; printf("Ngs2: mixed PCM into render buffer (%u channel source, peak so far %.3f)\n", last_mix_channels, peak); fflush(stdout); }
+                /* THEORDER_NGS2_PARAMS: level check every ~2 s of audio: voice peak before routing, mix
+                 * peak before clamping and the RMS of each of the 8 mix channels (after clamping). */
+                if (params_log && ++grains_logged % 375 == 0) {
+                    printf("Ngs2: grain %u voices=%d raw peak %.3f mix peak %.3f rms", grains_logged, voices_rendered, peak, mix_peak);
+                    for (int c = 0; c < 8; ++c) { double e = 0; for (size_t f = 0; f < grain_samples; ++f) e += (double)mix[f * 8 + c] * mix[f * 8 + c]; printf(" %.3f", sqrt(e / grain_samples)); }
+                    putchar('\n');
+                }
             }
         }
     }
@@ -391,6 +515,15 @@ static ABI int32_t ngs2_rack_create(uint64_t system, uint32_t rack_id, const voi
     int trace = begin(F_RACK_CREATE);
     Obj *parent = as_obj(system, K_SYSTEM);
     Obj *o = new_obj(K_RACK, rack_id, 0, parent);
+    if (o) {
+        /* SceNgs2RackOption { size, name[16], flags, maxGrainSamples, maxVoices, maxInputDelayBlocks,
+         * maxMatrices, maxPorts, ... }: words 8..11 of the option; ports beyond maxPorts do not exist. */
+        uint32_t words[12] = { 0 };
+        if (safe_copy(words, option, sizeof words)) {
+            ((RackObj *)o)->max_ports = 0x100u | (words[11] <= 8 ? words[11] : 8);   /* 0x100: option read; low byte = maxPorts */
+            if (params_log) printf("Ngs2: rack 0x%x maxGrain=%u maxVoices=%u maxMatrices=%u maxPorts=%u\n", rack_id, words[7], words[8], words[10], words[11]);
+        }
+    }
     if (trace) { log_call(F_RACK_CREATE, system, rack_id, (uintptr_t)option, (uintptr_t)buffer, (uintptr_t)out); printf("Ngs2:   -> rack handle %p (rackId 0x%x)%s\n", (void *)o, rack_id, parent ? "" : " [system handle not one of ours]"); log_end(); }
     if (!o) return ERR_INVALID_HANDLE;
     pthread_mutex_lock(&lock); ++racks; if (rack_count < 32) rack_list[rack_count++] = (RackObj *)o; pthread_mutex_unlock(&lock);
@@ -468,59 +601,97 @@ static ABI int32_t ngs2_voice_control(uint64_t handle, const void *list) {
                     if (sp->dec) { Atrac9ReleaseHandle(sp->dec); sp->dec = NULL; }
                     sp->count = 0; sp->head = 0; sp->carry_n = sp->carry_pos = 0; sp->decoded = sp->bytes = 0; sp->playing = 0;
                     sp->wtype = f[0]; sp->wch = f[1]; sp->wrate = f[2]; memset(sp->prev, 0, sizeof sp->prev);
+                    /* the routing (port volumes, matrices, patches) stays as the game set it: it binds the
+                     * ports once per voice and re-sets the waveform for every new sound */
                     if (f[0] == 0x40) {
                         unsigned char cfg[4] = { (unsigned char)(f[3] >> 24), (unsigned char)(f[3] >> 16), (unsigned char)(f[3] >> 8), (unsigned char)f[3] };
                         void *h = Atrac9GetHandle();
                         if (h && Atrac9InitDecoder(h, cfg) == 0) { sp->dec = h; Atrac9GetCodecInfo(h, &sp->info); }
                         else if (h) Atrac9ReleaseHandle(h);
                     }
+                    if (params_log)
+                        printf("Ngs2: setup %s type=%x ch=%u rate=%u config=%08x -> %s | bound %d %d %d %d %d %d %d %d dest0=%s\n", voice_id(voice), f[0], f[1], f[2], f[3],
+                               sp->dec ? "ATRAC9 decoder" : f[0] == 0x40 ? "ATRAC9 DECODER FAILED (config rejected)" : "PCM",
+                               (int)sp->pmatrix[0], (int)sp->pmatrix[1], (int)sp->pmatrix[2], (int)sp->pmatrix[3], (int)sp->pmatrix[4], (int)sp->pmatrix[5], (int)sp->pmatrix[6], (int)sp->pmatrix[7],
+                               sp->pdest[0] ? voice_id(as_obj(sp->pdest[0], K_VOICE)) : "-");
                 }
                 pthread_mutex_unlock(&lock);
             }
         }
-        if (voice && id == 0x2u && size >= 16) { /* {port, float volume}: gain of one output port (0..6 seen) */
+        if (voice && id == 0x2u && size >= 16) { /* PortVolume {port, float level}: gain of one output port */
             uint32_t w[2] = { 0, 0 };
             if (safe_copy(w, p + 8, 8) && w[0] < 8) {
                 float lv = 1.0f; memcpy(&lv, &w[1], 4);
                 pthread_mutex_lock(&lock);
                 Samp *sp = samp_get(voice);
-                const int changed = sp && (!sp->pvol_set[w[0]] || sp->pvol[w[0]] != lv);
-                if (sp) { sp->pvol[w[0]] = lv; sp->pvol_set[w[0]] = 1; }
+                const int changed = sp && sp->pvol[w[0]] != lv;
+                if (sp) sp->pvol[w[0]] = lv;
                 pthread_mutex_unlock(&lock);
                 if (changed && params_log) printf("Ngs2: param %s VOLUME port=%u vol=%.3f\n", voice_id(voice), w[0], (double)lv);
             }
         }
-        if (voice && id == 0x1u && size >= 24) { /* {port, count, float *levels}: the game writes 64 floats (8x8) */
+        if (voice && id == 0x1u && size >= 24) { /* MatrixLevels {matrixId, numLevels, float *levels}: rows = input channels */
             uint32_t w[2] = { 0, 0 }; uint64_t lp = 0; float lev[64];
-            if (safe_copy(w, p + 8, 8) && safe_copy(&lp, p + 16, 8) && w[1] && w[1] <= 64 && lp > 0x10000 &&
+            if (safe_copy(w, p + 8, 8) && safe_copy(&lp, p + 16, 8) && w[0] < 8 && w[1] && w[1] <= 64 && lp > 0x10000 &&
                 safe_copy(lev, (const void *)(uintptr_t)lp, (size_t)w[1] * 4)) {
                 pthread_mutex_lock(&lock);
                 Samp *sp = samp_get(voice);
-                const int changed = !sp || sp->mtx_n != w[1] || memcmp(sp->mtx, lev, (size_t)w[1] * 4);
-                if (sp) { memcpy(sp->mtx, lev, (size_t)w[1] * 4); sp->mtx_n = w[1]; }
+                const int changed = sp && (sp->mtx_n[w[0]] != w[1] || memcmp(sp->mtx[w[0]], lev, (size_t)w[1] * 4));
+                if (sp) { memcpy(sp->mtx[w[0]], lev, (size_t)w[1] * 4); sp->mtx_n[w[0]] = w[1]; }
                 pthread_mutex_unlock(&lock);
                 if (changed && params_log) {
-                    printf("Ngs2: param %s MATRIX port=%u count=%u [", voice_id(voice), w[0], w[1]);
+                    printf("Ngs2: param %s MATRIX id=%u count=%u [", voice_id(voice), w[0], w[1]);
                     for (uint32_t k = 0; k < w[1] && k < 16; ++k) printf("%s%.2f", k ? " " : "", (double)lev[k]);
                     puts("]");
                 }
             }
         }
-        if (voice && params_log && id == 0x3u && size >= 16) { /* PortMatrix {port, matrixId}: which matrix a port uses */
+        if (voice && id == 0x3u && size >= 16) { /* PortMatrix {port, matrixId}: which matrix a port uses */
             uint32_t w[2] = { 0, 0 };
-            if (safe_copy(w, p + 8, 8)) printf("Ngs2: param %s PORTMATRIX port=%u matrix=%d\n", voice_id(voice), w[0], (int32_t)w[1]);
+            if (safe_copy(w, p + 8, 8) && w[0] < 8) {
+                pthread_mutex_lock(&lock);
+                Samp *sp = samp_get(voice);
+                const int changed = sp && sp->pmatrix[w[0]] != (int8_t)w[1];
+                if (sp) { sp->pmatrix[w[0]] = (int8_t)(int32_t)w[1]; sp->any_bound = 1; }
+                pthread_mutex_unlock(&lock);
+                if (changed && params_log) printf("Ngs2: param %s PORTMATRIX port=%u matrix=%d\n", voice_id(voice), w[0], (int32_t)w[1]);
+            }
         }
-        if (voice && params_log && id == 0x5u && size >= 24) { /* Patch {port, destInputId, destHandle}: where a port's output goes */
+        if (voice && id == 0x5u && size >= 24) { /* Patch {port, destInputId, destHandle}: where a port's output goes */
             uint32_t w[2] = { 0, 0 }; uint64_t dest = 0;
-            if (safe_copy(w, p + 8, 8) && safe_copy(&dest, p + 16, 8))
-                printf("Ngs2: param %s PATCH port=%u input=%u dest=%s\n", voice_id(voice), w[0], w[1],
-                       dest ? voice_id(as_obj(dest, K_VOICE)) : "(system output)");
+            if (safe_copy(w, p + 8, 8) && safe_copy(&dest, p + 16, 8) && w[0] < 8) {
+                pthread_mutex_lock(&lock);
+                Samp *sp = samp_get(voice);
+                const int changed = sp && (sp->pdest[w[0]] != dest || sp->pdest_in[w[0]] != w[1]);
+                if (sp) { sp->pdest[w[0]] = dest; sp->pdest_in[w[0]] = w[1]; }
+                pthread_mutex_unlock(&lock);
+                if (changed && params_log) {
+                    char source[32]; snprintf(source, sizeof source, "%s", voice_id(voice)); /* voice_id() reuses its buffer */
+                    printf("Ngs2: param %s PATCH port=%u input=%u dest=%s\n", source, w[0], w[1],
+                           dest ? voice_id(as_obj(dest, K_VOICE)) : "(system output)");
+                }
+            }
         }
         if (voice && params_log && id == 0x7u && size >= 24) { /* Callback {handler, callbackData, flags}: block notifications */
             uint64_t handler = 0, data = 0; uint32_t fl[2] = { 0, 0 };
             if (safe_copy(&handler, p + 8, 8) && safe_copy(&data, p + 16, 8) && safe_copy(fl, p + 24, 8))
                 printf("Ngs2: param %s CALLBACK handler=%llx data=%llx flags=%u\n", voice_id(voice),
                        (unsigned long long)handler, (unsigned long long)data, fl[0]);
+        }
+        if (voice && id == 0x30000000u && size >= 16) { /* MasteringSetup {numInputChannels, flags}: a bus voice */
+            uint32_t w[2] = { 0, 0 };
+            if (safe_copy(w, p + 8, 8)) {
+                pthread_mutex_lock(&lock);
+                Samp *sp = samp_get(voice);
+                if (sp) { sp->is_bus = 1; sp->bus_channels = w[0]; samp_acc(sp); }
+                pthread_mutex_unlock(&lock);
+                if (params_log) printf("Ngs2: param %s MASTERING inputs=%u flags=%u\n", voice_id(voice), w[0], w[1]);
+            }
+        }
+        if (voice && params_log && (id & 0xffffff00u) == 0x30000000u && id != 0x30000000u) { /* other mastering params: gain, limiter, output... */
+            uint32_t w[4] = { 0, 0, 0, 0 }; safe_copy(w, p + 8, size >= 24 ? 16 : 8);
+            printf("Ngs2: param %s MASTERING id=%x words=%08x %08x %08x %08x (f0=%.3f f1=%.3f)\n", voice_id(voice), id, w[0], w[1], w[2], w[3],
+                   (double)*(const float *)&w[0], (double)*(const float *)&w[1]);
         }
         if (voice && id == 0x6u && size >= 12) { /* voice event: payload 0 starts playing, anything else stops */
             uint32_t ev = 0;
@@ -593,19 +764,20 @@ static ABI int32_t ngs2_voice_flags(uint64_t handle, void *out) {
 static ABI int32_t ngs2_voice_matrix(uint64_t handle, uint32_t matrix, void *out, uint64_t size) {
     int trace = begin(F_VOICE_MATRIX);
     if (trace) { log_call(F_VOICE_MATRIX, handle, matrix, (uintptr_t)out, size, 0); log_end(); }
-    /* The game asks for 0x104 bytes = one u32 + 64 floats: return { count, levels } as it last wrote
-     * them with param 0x1, so a read-modify-write of the matrix sees its own values (was: nothing was
-     * written at all because the size exceeded the zero-fill cap). */
+    /* SceNgs2VoiceMatrixInfo { u32 numLevels; float aLevel[64] } (the game asks 0x104 bytes): the levels
+     * matrix `matrix` last received with param 0x1, so a read-modify-write sees its own values. */
     Obj *voice = as_obj(handle, K_VOICE);
     if (!out || size < 4 || size > 1024) return 0;
     pthread_mutex_lock(&lock);
     Samp *sp = voice ? voice->samp : NULL;
-    const uint32_t count = sp ? sp->mtx_n : 0;
-    if (!count) { pthread_mutex_unlock(&lock); safe_zero(out, (size_t)size); return 0; }
-    const size_t bytes = (size_t)count * 4 <= (size_t)size - 4 ? (size_t)count * 4 : (size_t)size - 4;
-    float levels[64]; memcpy(levels, sp->mtx, (size_t)count * 4);
+    const uint32_t id = matrix < 8 ? matrix : 0;
+    const uint32_t count = sp ? sp->mtx_n[id] : 0;
+    float levels[64];
+    if (count) memcpy(levels, sp->mtx[id], (size_t)count * 4);
     pthread_mutex_unlock(&lock);
     safe_zero(out, (size_t)size);
+    if (!count) return 0;
+    const size_t bytes = (size_t)count * 4 <= (size_t)size - 4 ? (size_t)count * 4 : (size_t)size - 4;
     safe_copy_out(out, &count, 4);
     safe_copy_out((char *)out + 4, levels, bytes);
     return 0;
@@ -613,7 +785,18 @@ static ABI int32_t ngs2_voice_matrix(uint64_t handle, uint32_t matrix, void *out
 static ABI int32_t ngs2_voice_port(uint64_t handle, uint32_t port, void *out, uint64_t size) {
     int trace = begin(F_VOICE_PORT);
     if (trace) { log_call(F_VOICE_PORT, handle, port, (uintptr_t)out, size, 0); log_end(); }
-    if (out && size && size <= 256) safe_zero(out, (size_t)size);
+    /* SceNgs2VoicePortInfo { s32 matrixId; float volume; u32 numDelaySamples; u32 destInputId;
+     * SceNgs2Handle destHandle } (24 bytes) as the game last set it. */
+    Obj *voice = as_obj(handle, K_VOICE);
+    if (!out || size < 24) { if (out && size && size <= 256) safe_zero(out, (size_t)size); return 0; }
+    pthread_mutex_lock(&lock);
+    Samp *sp = voice ? voice->samp : NULL;
+    int32_t matrix_id = -1; float volume = 1.0f; uint32_t input = 0; uint64_t dest = 0;
+    if (sp && port < 8) { matrix_id = sp->pmatrix[port]; volume = sp->pvol[port]; input = sp->pdest_in[port]; dest = sp->pdest[port]; }
+    pthread_mutex_unlock(&lock);
+    uint32_t info[6] = { (uint32_t)matrix_id, 0, 0, input, (uint32_t)dest, (uint32_t)(dest >> 32) };
+    memcpy(&info[1], &volume, 4);
+    safe_copy_out(out, info, 24);
     return 0;
 }
 
