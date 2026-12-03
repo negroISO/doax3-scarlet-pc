@@ -6,6 +6,7 @@
 /sys_modules/
 /sdk/
 /validation-local/
+/dist/
 /.native-build/
 /source/out/
 /source/user/

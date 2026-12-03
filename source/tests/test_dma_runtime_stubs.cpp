@@ -4,11 +4,15 @@
 #define runtime_memory_gpu_protect unused_runtime_memory_gpu_protect
 #define runtime_memory_clamp unused_runtime_memory_clamp
 #define runtime_memory_region unused_runtime_memory_region
+#define runtime_memory_is_mapped unused_runtime_memory_is_mapped
+#define runtime_report unused_runtime_report
 #include "test_gpu_runtime_stubs.cpp"
 #undef runtime_memory_read_backing
 #undef runtime_memory_gpu_protect
 #undef runtime_memory_clamp
 #undef runtime_memory_region
+#undef runtime_memory_is_mapped
+#undef runtime_report
 #include <cstring>
 extern "C" {
 void runtime_report() { std::abort(); }

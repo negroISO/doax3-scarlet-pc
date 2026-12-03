@@ -7,8 +7,8 @@ and shaders to Vulkan.
 
 ## Downloads
 
-- [Windows x64 candidate](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/windows-native-2026.12.02) includes a prebuilt host. Open **Assets** and download the ZIP.
-- [Steam Deck native candidate](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/steamdeck-native-2026.12.02) includes a Desktop Mode installer. Open **Assets** and download the TAR.GZ or ZIP.
+- [Windows x64 candidate](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/windows-native-2026.12.03.1) includes a prebuilt host. Open **Assets** and download the ZIP.
+- [Steam Deck native candidate](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/steamdeck-native-2026.12.03.1) includes a Desktop Mode installer. Open **Assets** and download the TAR.GZ or ZIP.
 
 Both candidates require your own matching game data and system modules. [All prereleases](https://github.com/negroISO/doax3-scarlet-pc/releases)
 
@@ -28,8 +28,10 @@ This snapshot adds the shared audio implementation (libSceNgs2 and libSceAudiode
 decode ATRAC9 and mix sampler voices, routed through their output ports like NGS2:
 port volume, level matrix, patch into the submixer/reverb/mastering busses, which is
 what the in-game volume sliders and per-scene levels depend on; `THEORDER_NGS2_PARAMS=1`
-logs the game's volume, matrix and patch writes, `THEORDER_NGS2_PCM_GAIN` /
-`THEORDER_NGS2_AT9_GAIN` scale the sampler output), controller motion from SDL3
+logs the game's volume, matrix and patch writes; standard and custom sampler
+parameter IDs are both accepted, port-volume changes are ramped within each
+render grain, and `THEORDER_NGS2_PCM_GAIN` / `THEORDER_NGS2_AT9_GAIN` scale
+the sampler output (default 1.25), controller motion from SDL3
 gyroscope/accelerometer data, and logged add-on skips. Scarlet imports the same
 libraries as Fortune, where title, main menu and island audio were verified;
 audio on Scarlet has not yet been verified in a run. Release history and the

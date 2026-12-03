@@ -1,0 +1,87 @@
+name: Native Linux package
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install micromamba
+        shell: bash
+        run: |
+          curl -Ls https://micro.mamba.pm/api/micromamba/linux-64/latest | tar -xj bin/micromamba
+          ./bin/micromamba create -y -p "$RUNNER_TEMP/doax3-sdk" \
+            -f source/packaging/steamdeck/environment.yml
+
+      - name: Stage dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          workspace="$RUNNER_TEMP/doax3"
+          mkdir -p "$workspace/deps" "$workspace/profile"
+          mkdir -p "$workspace/tools/bin"
+          cp -a source "$workspace/source"
+          cp bin/micromamba "$workspace/tools/bin/micromamba"
+          git clone https://github.com/KhronosGroup/Vulkan-Headers.git "$workspace/deps/Vulkan-Headers"
+          git -C "$workspace/deps/Vulkan-Headers" checkout e3b1eec08173d6b825cd3ac88c885a63b621504a
+          git clone https://github.com/KhronosGroup/Vulkan-Loader.git "$workspace/deps/Vulkan-Loader"
+          git -C "$workspace/deps/Vulkan-Loader" checkout 5f157b62e333c63260d05d81bf66faa216ab0fb8
+          git clone https://github.com/zyantific/zydis.git "$workspace/deps/zydis"
+          git -C "$workspace/deps/zydis" checkout a2278f1d254e492f6a6b39f6cb5d1f5d515659dc
+          git -C "$workspace/deps/zydis" submodule update --init --recursive
+          python3 - <<'PY'
+          from pathlib import Path
+          import struct
+          profile = Path("profile")
+          profile.mkdir(exist_ok=True)
+          (profile / "content.bin").write_bytes(
+              struct.pack("<8s5I", b"G3CONT01", 3, 0, 0, 0, 0)
+          )
+          (profile / "patches.bin").write_bytes(
+              struct.pack("<8sQQ", b"G3PATCH2", 0, 0)
+          )
+          PY
+          echo "DOAX3_BUILD_ROOT=$workspace" >> "$GITHUB_ENV"
+          echo "DOAX3_OUTPUT=$RUNNER_TEMP/doax3-release" >> "$GITHUB_ENV"
+
+      - name: Build native runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$GITHUB_WORKSPACE/bin/micromamba" run -p "$RUNNER_TEMP/doax3-sdk" \
+            bash "$DOAX3_BUILD_ROOT/source/packaging/steamdeck/build-linux.sh"
+
+      - name: Bundle application
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$GITHUB_WORKSPACE/bin/micromamba" run -p "$RUNNER_TEMP/doax3-sdk" \
+            python "$DOAX3_BUILD_ROOT/source/packaging/steamdeck/bundle.py" \
+            --workspace "$DOAX3_BUILD_ROOT" \
+            --profiles "$GITHUB_WORKSPACE/profile" \
+            --output "$DOAX3_OUTPUT" \
+            --source-revision "$GITHUB_SHA"
+
+      - name: Verify package
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$GITHUB_WORKSPACE/bin/micromamba" run -p "$RUNNER_TEMP/doax3-sdk" \
+            python "$DOAX3_BUILD_ROOT/source/packaging/steamdeck/verify-package.py" \
+            "$DOAX3_BUILD_ROOT" --release "$DOAX3_OUTPUT"
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: steamdeck-native-package
+          path: ${{ env.DOAX3_OUTPUT }}/*
+          if-no-files-found: error

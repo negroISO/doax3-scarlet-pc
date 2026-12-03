@@ -2,6 +2,32 @@
 
 Releases are published under [Releases](https://github.com/negroISO/doax3-scarlet-pc/releases). Each entry lists the host build, the source commit, what changed and the commits it contains. Game data is never included in a release.
 
+## Current main after the 2026-12-02 releases
+
+Release updates:
+
+- [Native Windows candidate — 2026-12-03.1](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/windows-native-2026.12.03.1)
+- [Native Steam Deck candidate — 2026-12-03.1](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/steamdeck-native-2026.12.03.1)
+- [Native Windows candidate — 2026-12-02](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/windows-native-2026.12.02)
+- [Native Steam Deck candidate — 2026-12-02](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/steamdeck-native-2026.12.02)
+
+- **Standard sampler.** The runtime now accepts the standard sampler setup,
+  waveform-block, exit-loop, and related parameter IDs
+  (`0x10000000`–`0x10000005`) in addition to the custom sampler IDs
+  (`0x40010000`–`0x40010005`). Rack `0x1000` also uses the documented 48-byte
+  sampler state layout. This aligns Scarlet with the Fortune fix for a game
+  dump that uses the standard sampler rack, targeting [issue #3](https://github.com/negroISO/doax3-scarlet-pc/issues/3).
+- **Audio.** Waveform block repeat counts (including endless loops) are
+  honoured, skip samples are reapplied on every pass, and
+  `THEORDER_NGS2_PARAMS=2` is parsed as a real log level.
+- **Audio.** NGS2 output-port volume changes are ramped across the render
+  grain, and the default PCM/ATRAC9 makeup gain is reduced from 1.5 to 1.25
+  (about +1.9 dB).
+- **Linux build.** The NGS2 parameter log no longer depends on GCC-rejected
+  type-punning, and a reusable native Linux package workflow is included.
+- **Tests.** The Windows DMA-barrier fixture no longer redefines runtime
+  symbols supplied by the shared GPU test stubs.
+
 ## Native Steam Deck candidate — 2026-12-02
 
 Release [steamdeck-native-2026.12.02](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/steamdeck-native-2026.12.02) · source [c580e42](https://github.com/negroISO/doax3-scarlet-pc/tree/c580e42f90b73286154c121e0a22d659695f9d48) · host `theorder-probe` (Linux x86-64)

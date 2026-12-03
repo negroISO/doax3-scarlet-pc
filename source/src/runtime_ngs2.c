@@ -68,6 +68,7 @@ typedef struct {
      * destination (param 0x5; none = the system output). Matrices (param 0x1) are level tables
      * per id: rows = input channels, columns = destination channels. */
     float pvol[8];
+    float pvol_cur[8];   /* smoothed toward pvol to avoid clicks when the game changes a port volume */
     int8_t pmatrix[8];
     uint8_t any_bound;     /* the game bound at least one port to a matrix */
     uint64_t pdest[8];
@@ -112,7 +113,7 @@ static uint32_t state_flags_override;
 static int state_mode = 1;         /* mix sampler voices into the render buffer */
 static int clock_enabled = 1;
 static uint32_t grain_samples = 256;
-static float pcm_gain = 1.5f, at9_gain = 1.5f;   /* +3.5 dB makeup on the game's own gain structure */
+static float pcm_gain = 1.25f, at9_gain = 1.25f;  /* +1.9 dB makeup on the game's own gain structure */
 static int params_log;   /* THEORDER_NGS2_PARAMS=1: change log of volume/matrix/block/stream state (issue #7) */
 static RackObj *rack_list[32];
 static int rack_count;
@@ -221,7 +222,7 @@ static Samp *samp_get(Obj *v) {
     if (!v->samp) {
         Samp *s = v->samp = calloc(1, sizeof(Samp));
         if (s) {
-            for (int p = 0; p < 8; ++p) { s->pvol[p] = 1.0f; s->pmatrix[p] = -1; }
+            for (int p = 0; p < 8; ++p) { s->pvol[p] = s->pvol_cur[p] = 1.0f; s->pmatrix[p] = -1; }
         }
     }
     return v->samp;
@@ -349,7 +350,10 @@ static void samp_route(Obj *v, const float *buf, int ch, uint32_t frames, float 
     int ports = 8;
     if (rack && rack->kind == K_RACK && (((const RackObj *)rack)->max_ports & 0x100u)) ports = ((const RackObj *)rack)->max_ports & 0xffu ? (int)(((const RackObj *)rack)->max_ports & 0xffu) : 1;
     for (int p = 0; p < ports; ++p) {
-        const float gain = s->pvol[p];
+        const float target = s->pvol[p];
+        const float start = s->pvol_cur[p];
+        const float delta = target - start;
+        float gain = start;
         if (gain == 0.0f) continue;
         float *out = mix;
         Obj *dest = s->pdest[p] ? as_obj(s->pdest[p], K_VOICE) : NULL;
@@ -372,6 +376,7 @@ static void samp_route(Obj *v, const float *buf, int ch, uint32_t frames, float 
         for (uint32_t f = 0; f < frames; ++f) {
             const float *in = buf + (size_t)f * ch;
             float *o = out + (size_t)f * 8;
+            gain = start + delta * ((float)(f + 1) / (float)frames);
             for (int c = 0; c < ch; ++c) {
                 const float sample = in[c] * gain;
                 if (mtx) { for (uint32_t k2 = 0; k2 < cols; ++k2) o[k2] += sample * mtx[(size_t)c * cols + k2]; }
@@ -379,6 +384,7 @@ static void samp_route(Obj *v, const float *buf, int ch, uint32_t frames, float 
                 else if (c < 8) o[c] += sample;
             }
         }
+        s->pvol_cur[p] = target;
     }
 }
 
@@ -575,7 +581,7 @@ static ABI int32_t ngs2_voice_control(uint64_t handle, const void *list) {
         if (!safe_copy(head, p, 8)) break;
         uint16_t size = head[0]; int16_t next = (int16_t)head[1]; uint32_t id = (uint32_t)head[2] | ((uint32_t)head[3] << 16);
         ++params;
-        if (voice && id == 0x40010001u && size >= 32) { /* sampler AddWaveformBlocks: { head, data, flags, numBlocks, aBlock } */
+        if (voice && (id == 0x40010001u || id == 0x10000001u) && size >= 32) { /* sampler AddWaveformBlocks: { head, data, flags, numBlocks, aBlock } */
             uint64_t ptrs[4];
             if (safe_copy(ptrs, p, 32)) {
                 uint32_t fl_nb[2]; memcpy(fl_nb, (const char *)ptrs + 16, 8);
@@ -601,12 +607,13 @@ static ABI int32_t ngs2_voice_control(uint64_t handle, const void *list) {
                 }
             }
         }
-        if (voice && (id & 0xffff0000u) == 0x40010000u && id != 0x40010000u && id != 0x40010001u) {
+        if (voice && ((id & 0xffff0000u) == 0x40010000u || (id & 0xffff0000u) == 0x10000000u) &&
+            id != 0x40010000u && id != 0x40010001u && id != 0x10000000u && id != 0x10000001u) {
             /* other sampler params: waveform address (02), frame offset (03), exit loop (04: finish the current pass),
                pitch ratio (05: the game writes 1.0 to every voice), envelope, distortion, ... none of which change the
                decoded samples at the values the game uses */
             uint32_t w[2] = { 0, 0 }; safe_copy(w, p + 8, 8);
-            if (id == 0x40010004u) {
+            if (id == 0x40010004u || id == 0x10000004u) {
                 pthread_mutex_lock(&lock);
                 Samp *sp = samp_get(voice);
                 if (sp && sp->count) sp->q[sp->head % 16].exit_loop = 1;
@@ -618,7 +625,7 @@ static ABI int32_t ngs2_voice_control(uint64_t handle, const void *list) {
                 if (k < 16 && seen_n[k]++ < 4) { seen_id[k] = id; printf("Ngs2: param %s SAMPLER id=%x size=%u words=%08x %08x\n", voice_id(voice), id, size, w[0], w[1]); }
             }
         }
-        if (voice && id == 0x40010000u && size >= 24) { /* sampler setup: waveform type, channels, rate, ATRAC9 config (big-endian u32) */
+        if (voice && (id == 0x40010000u || id == 0x10000000u) && size >= 24) { /* sampler setup: waveform type, channels, rate, ATRAC9 config (big-endian u32) */
             uint32_t f[4] = { 0, 0, 0, 0 };
             if (safe_copy(f, p + 8, 16)) {
                 pthread_mutex_lock(&lock);
@@ -716,8 +723,11 @@ static ABI int32_t ngs2_voice_control(uint64_t handle, const void *list) {
         }
         if (voice && params_log && (id & 0xffffff00u) == 0x30000000u && id != 0x30000000u) { /* other mastering params: gain, limiter, output... */
             uint32_t w[4] = { 0, 0, 0, 0 }; safe_copy(w, p + 8, size >= 24 ? 16 : 8);
+            float f0 = 0.0f, f1 = 0.0f;
+            memcpy(&f0, &w[0], sizeof f0);
+            memcpy(&f1, &w[1], sizeof f1);
             printf("Ngs2: param %s MASTERING id=%x words=%08x %08x %08x %08x (f0=%.3f f1=%.3f)\n", voice_id(voice), id, w[0], w[1], w[2], w[3],
-                   (double)*(const float *)&w[0], (double)*(const float *)&w[1]);
+                   (double)f0, (double)f1);
         }
         if (voice && id == 0x6u && size >= 12) { /* voice event: payload 0 starts playing, anything else stops */
             uint32_t ev = 0;
@@ -752,9 +762,9 @@ static ABI int32_t ngs2_voice_state(uint64_t handle, void *out, uint64_t size) {
     if (voice) voice->last_state_size = (uint32_t)size;
     if (out && size && size <= 256) safe_zero(out, (size_t)size);
     if (out && size >= 4) { const uint32_t f = voice_flag_bits(voice); if (f) safe_copy_out(out, &f, 4); }
-    /* Streaming-voice state is 0x38 bytes; +8 the game copies as decoded progress. statemode reports
+    /* Streaming-voice state is 0x30 or 0x38 bytes; +8 the game copies as decoded progress. statemode reports
      * the sampler's real decoded-sample count so the stream loop advances. */
-    if (voice && clock_enabled && out && size == 56) {
+    if (voice && clock_enabled && out && size >= 48) {
         if (state_mode == 1) {
             uint64_t addr = 0, user = 0, dec = 0, size_bytes = 0; uint32_t queued = 0;
             pthread_mutex_lock(&lock);
@@ -768,11 +778,25 @@ static ABI int32_t ngs2_voice_state(uint64_t handle, void *out, uint64_t size) {
             if (params_log && ++state_log % (params_log >= 2 ? 10 : 60) == 0)
                 printf("Ngs2: state %s count=%u decoded=%llu bytes=%llu head=%llx flags=%x\n", voice_id(voice), queued,
                        (unsigned long long)dec, (unsigned long long)size_bytes, (unsigned long long)addr, voice_flag_bits(voice));
-            safe_copy_out((char *)out + 8, &addr, 8);
-            safe_copy_out((char *)out + 0x10, &dec, 8);
-            safe_copy_out((char *)out + 0x18, &size_bytes, 8);
-            safe_copy_out((char *)out + 0x20, &user, 8);
-            safe_copy_out((char *)out + 0x28, &queued, 4);
+            const uint32_t rack_id = voice->parent ? ((const Obj *)voice->parent)->id : 0u;
+            if (rack_id == 0x1000u) {
+                /* Standard sampler state: flags, envelope, peak, decoded samples,
+                 * decoded bytes, user data, waveform address. */
+                float env = 1.0f, peak = 0.0f;
+                if (voice->samp) peak = voice->samp->peak;
+                safe_copy_out((char *)out + 4, &env, sizeof env);
+                safe_copy_out((char *)out + 8, &peak, sizeof peak);
+                safe_copy_out((char *)out + 0x10, &dec, 8);
+                safe_copy_out((char *)out + 0x18, &size_bytes, 8);
+                safe_copy_out((char *)out + 0x20, &user, 8);
+                safe_copy_out((char *)out + 0x28, &addr, 8);
+            } else {
+                safe_copy_out((char *)out + 8, &addr, 8);
+                safe_copy_out((char *)out + 0x10, &dec, 8);
+                safe_copy_out((char *)out + 0x18, &size_bytes, 8);
+                safe_copy_out((char *)out + 0x20, &user, 8);
+                safe_copy_out((char *)out + 0x28, &queued, 4);
+            }
         } else {
             uint64_t decoded = (uint64_t)render_grains * grain_samples;
             safe_copy_out((char *)out + 8, &decoded, 8);
