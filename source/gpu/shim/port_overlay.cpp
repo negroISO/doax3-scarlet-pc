@@ -477,7 +477,8 @@ void OverlayTab() {
 int RestartChanges() {
     const auto& s = PortSettings::Get();
     return (s.aspect != s.startup_aspect) + (s.engine_fps != s.startup_engine_fps) +
-           (s.deferred_readback != s.startup_deferred_readback) + (s.stale_readback != s.startup_stale_readback);
+           (s.deferred_readback != s.startup_deferred_readback) + (s.stale_readback != s.startup_stale_readback) +
+           (!s.live_resolution_supported && s.output_res != s.startup_output_res);
 }
 
 void Menu() {

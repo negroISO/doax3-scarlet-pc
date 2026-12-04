@@ -27,6 +27,10 @@ Release updates:
   type-punning, and a reusable native Linux package workflow is included.
 - **Tests.** The Windows DMA-barrier fixture no longer redefines runtime
   symbols supplied by the shared GPU test stubs.
+- **Steam Deck.** Output-resolution changes now use the startup resolution on
+  GPUs without the live-resolution capability, and the in-game menu marks them
+  as requiring a restart. This targets the black-screen flicker reported when
+  switching output resolutions on the Deck in [issue #2](https://github.com/negroISO/doax3-scarlet-pc/issues/2).
 
 ## Native Steam Deck candidate — 2026-12-02
 

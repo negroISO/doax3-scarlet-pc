@@ -34,8 +34,10 @@ render grain, and `THEORDER_NGS2_PCM_GAIN` / `THEORDER_NGS2_AT9_GAIN` scale
 the sampler output (default 1.25), controller motion from SDL3
 gyroscope/accelerometer data, and logged add-on skips. Scarlet imports the same
 libraries as Fortune, where title, main menu and island audio were verified;
-audio on Scarlet has not yet been verified in a run. Release history and the
-commits behind each build: [CHANGELOG.md](CHANGELOG.md).
+audio on Scarlet has not yet been verified in a run. On GPUs without the
+live-resolution capability, output-resolution changes require a restart; this
+avoids the Deck’s black-screen flicker when switching resolutions. Release
+history and the commits behind each build: [CHANGELOG.md](CHANGELOG.md).
 
 ## What you need
 

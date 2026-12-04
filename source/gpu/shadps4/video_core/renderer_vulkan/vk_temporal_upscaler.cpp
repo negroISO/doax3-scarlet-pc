@@ -207,6 +207,8 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
                               .optimalTilingFeatures;
     depth_blit = (features & vk::FormatFeatureFlagBits::eBlitSrc) &&
                  (features & vk::FormatFeatureFlagBits::eBlitDst);
+    PortSettings::Get().live_resolution_supported =
+        depth_blit && !instance.IsIntegrated() && instance.GetTotalMemoryBudget() >= (u64{7680} << 20);
     if (enabled && !instance.IsStorageImageWriteWithoutFormatEnabled()) {
         std::printf("Upscaler: shaderStorageImageWriteWithoutFormat unsupported, FSR 3 off\n");
         enabled = false;
@@ -295,7 +297,9 @@ void TemporalUpscaler::BeginDoax3Scene() {
         }
     }
     const auto& settings = PortSettings::Get();
-    const int output = std::clamp(settings.output_res.load(), 0, PortSettings::OutputCount - 1);
+    const int output = settings.live_resolution_supported
+        ? std::clamp(settings.output_res.load(), 0, PortSettings::OutputCount - 1)
+        : std::clamp(settings.startup_output_res, 0, PortSettings::OutputCount - 1);
     target_width = PortSettings::OutputWidths[output];
     target_height = PortSettings::OutputHeights[output];
     const bool dlss = settings.upscaler == PortSettings::UpscalerDlss && settings.dlss_supported;
