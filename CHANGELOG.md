@@ -6,8 +6,8 @@ Releases are published under [Releases](https://github.com/negroISO/doax3-scarle
 
 Release updates:
 
-- [Native Windows candidate — 2026-12-03.1](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/windows-native-2026.12.03.1)
-- [Native Steam Deck candidate — 2026-12-03.1](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/steamdeck-native-2026.12.03.1)
+- [Native Windows candidate — 2026-12-04.1](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/windows-native-2026.12.04.1)
+- [Native Steam Deck candidate — 2026-12-04.1](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/steamdeck-native-2026.12.04.1)
 - [Native Windows candidate — 2026-12-02](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/windows-native-2026.12.02)
 - [Native Steam Deck candidate — 2026-12-02](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/steamdeck-native-2026.12.02)
 

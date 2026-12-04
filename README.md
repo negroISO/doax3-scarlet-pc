@@ -7,8 +7,8 @@ and shaders to Vulkan.
 
 ## Downloads
 
-- [Windows x64 candidate](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/windows-native-2026.12.03.1) includes a prebuilt host. Open **Assets** and download the ZIP.
-- [Steam Deck native candidate](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/steamdeck-native-2026.12.03.1) includes a Desktop Mode installer. Open **Assets** and download the TAR.GZ or ZIP.
+- [Windows x64 candidate](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/windows-native-2026.12.04.1) includes a prebuilt host. Open **Assets** and download the ZIP.
+- [Steam Deck native candidate](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/steamdeck-native-2026.12.04.1) includes a Desktop Mode installer. Open **Assets** and download the TAR.GZ or ZIP.
 
 Both candidates require your own matching game data and system modules. [All prereleases](https://github.com/negroISO/doax3-scarlet-pc/releases)
 

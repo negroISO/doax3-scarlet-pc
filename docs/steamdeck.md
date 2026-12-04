@@ -8,7 +8,7 @@ Steam Deck graphics, performance and controls still require testing on hardware.
 
 ## Minimal setup
 
-[Download the native candidate](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/steamdeck-native-2026.12.03.1).
+[Download the native candidate](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/steamdeck-native-2026.12.04.1).
 The TAR.GZ and ZIP contain the same app. Checksum files accompany both.
 
 1. Switch to Desktop Mode once and extract the complete native archive.
