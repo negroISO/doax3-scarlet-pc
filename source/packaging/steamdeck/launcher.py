@@ -1,12 +1,12 @@
 """Native Linux candidate launcher, frozen with Python for Steam Deck deployment."""
 import argparse
 from datetime import datetime
-import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
+import re
 import subprocess
 import sys
 
@@ -20,6 +20,29 @@ NAME = 'DOAX3 ' + PROFILE['name']
 
 def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def graphics_config(user, sports_30):
+    config = user / ('graphics-oled-sports-mailbox.ini' if sports_30 else 'graphics.ini')
+    if config.exists():
+        return config
+    previous = user / 'graphics-oled-sports.ini'
+    if sports_30 and previous.is_file():
+        # The .2 profile used FIFO. Carry forward other settings and comments.
+        content, count = re.subn(rb'(?m)^(vsync=[ \t]*)[+-]?\d+', rb'\g<1>0', previous.read_bytes())
+        if not count:
+            content += b'\nvsync=0\n'
+    else:
+        display = 'fullscreen' if sports_30 else 'borderless'
+        resolution = '1280x720' if sports_30 else '1920x1080'
+        content = ('upscaler=off\nobject_motion=0\njitter=0\nasync_shaders=1\n'
+                   f'display_mode={display}\nvsync={0 if sports_30 else 1}\nfps_limit=30\nengine_fps=60\n'
+                   f'output_res={resolution}\nframes_queued=1\n').encode()
+    # The launch lock serializes initialization. Only publish a complete profile.
+    temporary = config.with_suffix('.ini.tmp')
+    temporary.write_bytes(content)
+    temporary.replace(config)
+    return config
 
 
 def choose_folder(title):
@@ -51,6 +74,8 @@ def error_dialog(text):
 
 
 def main():
+    import fcntl
+
     parser = argparse.ArgumentParser(description=f'{NAME} — native Linux / Steam Deck candidate')
     parser.add_argument('--game-dir', type=Path)
     parser.add_argument('--modules-dir', type=Path)
@@ -154,13 +179,7 @@ def main():
             (image / 'boot.bin').unlink()
             manifest.write_text(json.dumps({'inputs': fingerprint, 'linked_sha256': sha256(linked)}, indent=2))
         locations_file.write_text(json.dumps({'game': str(game), 'modules': str(modules_dir)}, indent=2))
-        config = user / ('graphics-oled-sports.ini' if args.sports_30 else 'graphics.ini')
-        if not config.exists():
-            display = 'fullscreen' if args.sports_30 else 'borderless'
-            resolution = '1280x720' if args.sports_30 else '1920x1080'
-            config.write_text('upscaler=off\nobject_motion=0\njitter=0\nasync_shaders=1\n'
-                              f'display_mode={display}\nvsync=1\nfps_limit=30\nengine_fps=60\n'
-                              f'output_res={resolution}\nframes_queued=1\n')
+        config = graphics_config(user, args.sports_30)
         if args.prepare_only:
             print(f'Prepared native {NAME}: {linked}')
             return 0

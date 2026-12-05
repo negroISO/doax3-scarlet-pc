@@ -7,10 +7,17 @@ rendering at 1920×1080 with a default 30 FPS cap. **No Proton, frame generation
 
 For the tested OLED sports profile, add `--sports-30` to the native app's
 Steam launch options or run `./Launch-DOAX3.sh --sports-30` in Desktop Mode.
-It creates `graphics-oled-sports.ini` with fullscreen 1280×720 output on the
-1280×800 panel, enables the shadow atlas fix, and runs two simulation updates
+It creates `graphics-oled-sports-mailbox.ini` with fullscreen 1280×720 output on the
+1280×800 panel. It disables in-game VSync to select Vulkan Mailbox on the Deck,
+enables the shadow atlas fix, and runs two simulation updates
 per frame during climbing, volleyball serves, and rallies. Both profiles
 use your existing Scarlet save.
+
+On the first sports launch after upgrading from 2026.12.04.2, the launcher
+copies the settings from `graphics-oled-sports.ini` and changes VSync to 0
+in the new file. Later launches use your edits to the new profile. Under
+KWin at 90 Hz, the previous profile alternated between 33 and 67 ms per
+frame. Mailbox held 33 ms per frame in a package startup test.
 
 The development launcher accepts `--fps 60` to let Scarlet select its flip
 rate per scene. On a Deck OLED in Desktop Mode, the Tranquil Beach climbing
@@ -70,7 +77,7 @@ apply to the local development build.
 
 ## Minimal setup
 
-[Download the native candidate](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/steamdeck-native-2026.12.04.2).
+[Download the native candidate](https://github.com/negroISO/doax3-scarlet-pc/releases/tag/steamdeck-native-2026.12.04.3).
 The TAR.GZ and ZIP contain the same app. Checksum files accompany both.
 
 1. Switch to Desktop Mode once and extract the complete native archive.
