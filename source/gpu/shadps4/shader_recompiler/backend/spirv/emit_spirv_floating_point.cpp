@@ -132,6 +132,12 @@ Id EmitFPRecip64(EmitContext& ctx, Id value) {
 }
 
 Id EmitFPRecipSqrt32(EmitContext& ctx, Id value) {
+    // Zero-length lighting vectors need a finite multiplier to stay zero.
+    // Otherwise 0 * rsqrt(0) contaminates the HDR image and its blur taps.
+    if (ctx.info.IsDoax3DeferredLighting()) {
+        const Id zero = ctx.OpFOrdEqual(ctx.U1[1], value, ctx.f32_zero_value);
+        value = ctx.OpSelect(ctx.F32[1], zero, ctx.f32_one_value, value);
+    }
     return ctx.OpInverseSqrt(ctx.F32[1], value);
 }
 

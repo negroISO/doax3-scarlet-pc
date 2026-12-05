@@ -353,8 +353,7 @@ static void samp_route(Obj *v, const float *buf, int ch, uint32_t frames, float 
         const float target = s->pvol[p];
         const float start = s->pvol_cur[p];
         const float delta = target - start;
-        float gain = start;
-        if (gain == 0.0f) continue;
+        if (start == 0.0f && target == 0.0f) continue;
         float *out = mix;
         Obj *dest = s->pdest[p] ? as_obj(s->pdest[p], K_VOICE) : NULL;
         if (dest && dest != v) {
@@ -376,7 +375,7 @@ static void samp_route(Obj *v, const float *buf, int ch, uint32_t frames, float 
         for (uint32_t f = 0; f < frames; ++f) {
             const float *in = buf + (size_t)f * ch;
             float *o = out + (size_t)f * 8;
-            gain = start + delta * ((float)(f + 1) / (float)frames);
+            const float gain = start + delta * ((float)(f + 1) / (float)frames);
             for (int c = 0; c < ch; ++c) {
                 const float sample = in[c] * gain;
                 if (mtx) { for (uint32_t k2 = 0; k2 < cols; ++k2) o[k2] += sample * mtx[(size_t)c * cols + k2]; }

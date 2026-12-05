@@ -1042,6 +1042,30 @@ void Rasterizer::DiagPassBoundary(bool force) {
     diag_addresses = force ? std::array<VAddr, 8>{} : addresses;
 }
 
+bool Rasterizer::UseDoax3AtlasClear(const GraphicsPipeline* pipeline, bool is_indexed) {
+    static const bool enabled = [] {
+        const char* value = std::getenv("THEORDER_DOAX3_ATLAS_CLEAR");
+        return value && std::strcmp(value, "1") == 0;
+    }();
+    const auto& regs = Regs();
+    if (!enabled || !regs.depth_render_control.depth_clear_enable || !db_desc.first ||
+        is_indexed || regs.num_indices != 3 || regs.num_instances.NumInstances() != 1 ||
+        pipeline->GetGraphicsKey().mrt_mask != 0 ||
+        pipeline->GetStages()[u32(Shader::SwStage::Fragment)] ||
+        pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash != 0x48ab5ef7) {
+        return false;
+    }
+    const auto& info = texture_cache.GetImage(db_desc.first).info;
+    const auto& range = db_desc.second.view_info.range;
+    const auto ds = GetEffectiveDepthStencilState(regs);
+    return info.pixel_format == vk::Format::eD32Sfloat && info.size.width == 5120 &&
+           info.size.height == 6144 && info.num_samples == 1 && range.base.layer == 0 &&
+           range.extent.layers == 1 && regs.depth_clear == 1.0f && ds.depth_write_enable &&
+           regs.depth_control.depth_func == AmdGpu::CompareFunc::Always &&
+           !ds.stencil_test_enable && !ds.depth_bounds_enable && !regs.polygon_control.NeedsBias() &&
+           !texture_cache.IsMetaCleared(regs.depth_htile_data_base.GetAddress(), range.base.layer);
+}
+
 void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw* used_prepared,
                             bool is_indexed, u32 index_offset) {
     if (DrawPipe::OnStageB()) {
@@ -1099,7 +1123,15 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     if (!bound) {
         return;
     }
-    const auto state = BeginRendering(pipeline);
+    // BeginRendering consumes pending HTILE clears. Check their source first.
+    const bool atlas_clear = UseDoax3AtlasClear(pipeline, is_indexed);
+    auto state = BeginRendering(pipeline);
+    const bool rasterize_depth_clear = atlas_clear && state.depth_stencil_attachment.depth_clear;
+    if (rasterize_depth_clear) {
+        // Match the following LOAD pass, preserving the other shadow tiles.
+        state.depth_stencil_attachment.depth_clear = false;
+        state.depth_stencil_attachment.clear_value[0] = 0;
+    }
 
     if (!inputs_resolved) {
         ResolveVertexBuffers(pipeline, draw_prepared);
@@ -1211,7 +1243,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         (regs.num_indices > 6 || regs.num_instances.NumInstances() > 1)) {
         draw_jitter = upscaler->Jitter();
     }
-    UpdateDynamicState(pipeline, is_indexed);
+    UpdateDynamicState(pipeline, is_indexed, rasterize_depth_clear);
     MarkPass(pipeline, state);
     scheduler.BeginRendering(state);
 
@@ -3681,9 +3713,13 @@ void Rasterizer::UnmapMemory(VAddr addr, u64 size) {
     }
 }
 
-void Rasterizer::UpdateDynamicState(const GraphicsPipeline* pipeline, const bool is_indexed) const {
-    UpdateViewportScissorState();
+void Rasterizer::UpdateDynamicState(const GraphicsPipeline* pipeline, const bool is_indexed,
+                                    const bool rasterize_depth_clear) const {
+    UpdateViewportScissorState(rasterize_depth_clear);
     UpdateDepthStencilState();
+    if (rasterize_depth_clear) {
+        scheduler.GetDynamicState().SetDepthWriteEnabled(true);
+    }
     UpdatePrimitiveState(is_indexed);
     UpdateRasterizationState();
     UpdateColorBlendingState(pipeline);
@@ -3695,7 +3731,7 @@ void Rasterizer::UpdateDynamicState(const GraphicsPipeline* pipeline, const bool
                              [&](auto&& command) { scheduler.Record(std::move(command)); });
 }
 
-void Rasterizer::UpdateViewportScissorState() const {
+void Rasterizer::UpdateViewportScissorState(const bool rasterize_depth_clear) const {
     const auto& regs = Regs();
 
     const auto combined_scissor_value_tl = [](s16 scr, s16 win, s16 gen, s16 win_offset) {
@@ -3786,6 +3822,10 @@ void Rasterizer::UpdateViewportScissorState() const {
             viewport.height = yscale * 2.0f * target_scale[1];
         }
 
+        if (rasterize_depth_clear) {
+            // The original triangle and its scissor determine coverage.
+            viewport.minDepth = viewport.maxDepth = regs.depth_clear;
+        }
         viewports.push_back(viewport);
 
         auto vp_scsr = scsr;

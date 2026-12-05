@@ -55,12 +55,18 @@ def main():
     parser.add_argument('--game-dir', type=Path)
     parser.add_argument('--modules-dir', type=Path)
     parser.add_argument('--data-dir', type=Path)
+    parser.add_argument('--fps', choices=(30, 60), type=int, default=30,
+                        help='presentation cap (default: 30). At 60 the game selects its flip rate.')
+    parser.add_argument('--sports-30', action='store_true',
+                        help='test Scarlet 1.08 gameplay timing during sports at 30 FPS')
     parser.add_argument('--timeout', type=int, default=0)
     parser.add_argument('--prepare-only', action='store_true')
     parser.add_argument('--self-check', action='store_true')
     parser.add_argument('--no-ui', action='store_true')
     parser.add_argument('--install', action='store_true', help='graphical per-user installation and Steam registration')
     args = parser.parse_args()
+    if args.sports_30 and (args.fps != 30 or PROFILE['title_id'] != 'CUSA14173'):
+        parser.error('--sports-30 requires Scarlet and --fps 30')
     if args.install:
         from deck_install import graphical_install
         graphical_install(APP, PROFILE)
@@ -71,11 +77,16 @@ def main():
     if not exe.is_file() or exe.open('rb').read(4) != b'\x7fELF':
         raise RuntimeError('The native Linux runtime is missing. Extract the complete application archive.')
     env = dict(os.environ)
+    env.pop('DOAX3_SCARLET_SPORTS_30', None)
     env['LD_LIBRARY_PATH'] = str(APP / 'lib')
     env.update(THEORDER_NEURAL='0', THEORDER_UPSCALER='none', THEORDER_OBJECT_MOTION='0',
-               THEORDER_ASYNC_SHADERS='1', THEORDER_FPS_LIMIT='30', THEORDER_VBLANK_HZ='60',
-               THEORDER_FLIP_RATE='1', THEORDER_NATIVE_LIBRARIES='libSceFiber,ulobjmgr,libSceUlt',
+               THEORDER_ASYNC_SHADERS='1', THEORDER_FPS_LIMIT=str(args.fps), THEORDER_VBLANK_HZ='60',
+               THEORDER_NATIVE_LIBRARIES='libSceFiber,ulobjmgr,libSceUlt',
                THEORDER_FILE_TRACE='0', SDL_APP_ID=PROFILE['slug'])
+    if args.fps == 30:
+        env['THEORDER_FLIP_RATE'] = '1'
+    else:
+        env.pop('THEORDER_FLIP_RATE', None)
     for name in ('THEORDER_PAD_FILE', 'THEORDER_PAD_REPLAY', 'THEORDER_RESTART_COMMAND',
                  'THEORDER_NR_DUMP_TRIGGER', 'THEORDER_CAPTURE_TRIGGER', 'THEORDER_FRAME_DUMP_TRIGGER'):
         env.pop(name, None)
@@ -128,6 +139,11 @@ def main():
         except BlockingIOError:
             raise RuntimeError(f'{NAME} is already preparing or running.') from None
         fingerprint = {str(path): sha256(path) for path in inputs}
+        if args.sports_30:
+            if fingerprint[str(game / 'eboot.bin')] != 'bfa30d5cdbe22f919a6e4f5589b94ed19bd20cb7ffa0addfdda84bfb0738b88e':
+                raise RuntimeError('Sports timing requires the matching Scarlet 1.08 executable.')
+            env['DOAX3_SCARLET_SPORTS_30'] = '1'
+            env['THEORDER_DOAX3_ATLAS_CLEAR'] = '1'
         manifest = image / 'candidate.json'
         previous = json.loads(manifest.read_text()) if manifest.is_file() else {}
         linked = image / 'boot-linked.bin'
@@ -138,11 +154,13 @@ def main():
             (image / 'boot.bin').unlink()
             manifest.write_text(json.dumps({'inputs': fingerprint, 'linked_sha256': sha256(linked)}, indent=2))
         locations_file.write_text(json.dumps({'game': str(game), 'modules': str(modules_dir)}, indent=2))
-        config = user / 'graphics.ini'
+        config = user / ('graphics-oled-sports.ini' if args.sports_30 else 'graphics.ini')
         if not config.exists():
+            display = 'fullscreen' if args.sports_30 else 'borderless'
+            resolution = '1280x720' if args.sports_30 else '1920x1080'
             config.write_text('upscaler=off\nobject_motion=0\njitter=0\nasync_shaders=1\n'
-                              'display_mode=borderless\nvsync=1\nfps_limit=30\nengine_fps=60\n'
-                              'output_res=1920x1080\nframes_queued=1\n')
+                              f'display_mode={display}\nvsync=1\nfps_limit=30\nengine_fps=60\n'
+                              f'output_res={resolution}\nframes_queued=1\n')
         if args.prepare_only:
             print(f'Prepared native {NAME}: {linked}')
             return 0
@@ -158,14 +176,19 @@ def main():
         command = [str(exe), str(linked), '--content-profile', str(APP / 'share/content.bin'),
                    '--patches', str(APP / 'share/patches.bin'), '--app0', str(game),
                    '--user', str(user), '--timeout', str(args.timeout)]
-        print(f'{NAME} native Linux — 30 FPS cap. Logs: {logs}', flush=True)
+        print(f'{NAME} native Linux — {args.fps} FPS cap. Logs: {logs}', flush=True)
         with (logs / 'stdout.log').open('wb') as stdout, (logs / 'stderr.log').open('wb') as stderr:
             result = subprocess.call(command, env=env, cwd=APP, stdout=stdout, stderr=stderr)
         (logs / 'result.json').write_text(json.dumps({'exit_code': result, 'command': command,
             'runtime_sha256': sha256(exe), 'linked_sha256': sha256(linked), 'neural': False,
-            'frame_generation': False, 'fps_limit': 30, 'timeout': args.timeout}, indent=2))
+            'frame_generation': False, 'fps_limit': args.fps, 'sports_30': args.sports_30,
+            'timeout': args.timeout}, indent=2))
         if result:
-            error_dialog(f'{NAME} stopped with code {result}. Logs: {logs}')
+            message = f'{NAME} stopped with code {result}. Logs: {logs}'
+            if args.no_ui:
+                print(message, file=sys.stderr)
+            else:
+                error_dialog(message)
         return result
 
 

@@ -69,6 +69,9 @@ u32 CurrentShaderBinaryVersion() {
 // are translated again (a ShaderBinaryVersion bump rebuilds every pipeline: a cold-cache session).
 u32 ShaderBinaryVersionFor(const Shader::Info& info) {
     u32 version = CurrentShaderBinaryVersion();
+    if (info.IsDoax3DeferredLighting()) {
+        version += 1u << 17; // Guard zero-length vectors in the lighting shader.
+    }
     if (info.uses_buffer_atomic_float_min_max || info.uses_image_atomic_float_min_max) {
         version += 1u << 16; // the float atomic min/max fallback runs one atomic (2026-10-18)
     }

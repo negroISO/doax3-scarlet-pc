@@ -190,6 +190,21 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
     };
     auto image_format_properties =
         instance.GetPhysicalDevice().getImageFormatProperties2(format_info);
+    // The adapter's block-view probe uses a 2D texture. RADV on Van Gogh can
+    // sample a BC7 volume but rejects block-texel views for that image type.
+    if (image_format_properties.result == vk::Result::eErrorFormatNotSupported &&
+        format_info.type == vk::ImageType::e3D &&
+        (flags & vk::ImageCreateFlagBits::eBlockTexelViewCompatible)) {
+        auto sampled_volume = format_info;
+        sampled_volume.flags &= ~vk::ImageCreateFlagBits::eBlockTexelViewCompatible;
+        const auto properties =
+            instance.GetPhysicalDevice().getImageFormatProperties2(sampled_volume);
+        if (properties.result == vk::Result::eSuccess) {
+            flags = sampled_volume.flags;
+            format_info = sampled_volume;
+            image_format_properties = properties;
+        }
+    }
     // port: storage usage is speculative (see ImageUsageFlags). Drivers that refuse it for a
     // format (AMD's Windows driver for BC6H) get the image without it: creating the unsupported
     // combination anyway loses the device a few frames later.

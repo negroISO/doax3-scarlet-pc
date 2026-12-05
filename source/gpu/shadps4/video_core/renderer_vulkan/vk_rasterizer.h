@@ -208,8 +208,10 @@ private:
     void DepthStencilCopy(bool is_depth, bool is_stencil);
     void EliminateFastClear();
 
-    void UpdateDynamicState(const GraphicsPipeline* pipeline, bool is_indexed) const;
-    void UpdateViewportScissorState() const;
+    bool UseDoax3AtlasClear(const GraphicsPipeline* pipeline, bool is_indexed);
+    void UpdateDynamicState(const GraphicsPipeline* pipeline, bool is_indexed,
+                            bool rasterize_depth_clear = false) const;
+    void UpdateViewportScissorState(bool rasterize_depth_clear) const;
     void UpdateDepthStencilState() const;
     /// port: the squaring pipeline of a scaled MIN/MAX blend when this draw can use it.
     vk::Pipeline SquarePass(const GraphicsPipeline& pipeline) const;

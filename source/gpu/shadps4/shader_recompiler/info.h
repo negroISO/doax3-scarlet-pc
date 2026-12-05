@@ -73,6 +73,10 @@ struct InfoPersistent {
 };
 
 struct Info : InfoPersistent {
+    bool IsDoax3DeferredLighting() const {
+        return pgm_hash == 0x23b929f2;
+    }
+
     struct AttributeFlags {
         bool Get(IR::Attribute attrib, u32 comp = 0) const {
             return flags[Index(attrib)] & (1 << comp);

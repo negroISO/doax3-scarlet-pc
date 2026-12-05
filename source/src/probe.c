@@ -621,6 +621,74 @@ static void apply_patches(const char *path, Segment *segments, uint64_t ns, cons
     fclose(f);
     printf("Patches: %" PRIu64 " writes, %" PRIu64 " bytes applied, %" PRIu64 " pointers rebased\n",count,bytes,rebased);
 }
+#ifdef __linux__
+/* Scarlet 1.08's native mode 4 advances gameplay twice for each 30 Hz flip.
+ * Its menus sample button edges once per flip, so enter it only during play. */
+static uint64_t (ABI *scarlet_process_time)(void);
+static int sports_mode_owned;
+
+static int scarlet_sport_playing(void) {
+    const uint32_t flags = *(const uint32_t *)(image + 0x1c34150);
+    const uintptr_t callback = *(const uintptr_t *)(image + 0x1c34158);
+    if ((flags & 3) != 1) return 0;
+    if (callback == (uintptr_t)(image + 0x454370)) {
+        const uint32_t state = *(const uint32_t *)(image + 0xab754c);
+        return state == 3 || state == 4; /* serve and rally */
+    }
+    return callback == (uintptr_t)(image + 0x419010) &&
+           *(const uint32_t *)(image + 0xaaefb4) == 3;
+}
+
+static ABI uint64_t scarlet_sport_clock(void) {
+    /* Other callers of this clock share its import slot. Only the main-loop
+     * call before controller polling owns the four timing records below. */
+    if (__builtin_return_address(0) == image + 0x4ef67a) {
+        const int playing = scarlet_sport_playing();
+        if (playing != sports_mode_owned) {
+            uint32_t *modes = (uint32_t *)(image + 0xbf2350);
+            if (playing) {
+                for (unsigned i = 0; i < 4; ++i)
+                    if (modes[4*i] != 0) return scarlet_process_time();
+            }
+            for (unsigned i = 0; i < 4; ++i)
+                if (playing || modes[4*i] == 4) modes[4*i] = playing ? 4 : 0;
+            sports_mode_owned = playing;
+            printf("Sports timing: %s two updates per flip\n", playing ? "entered" : "left");
+        }
+    }
+    return scarlet_process_time();
+}
+
+static void configure_scarlet_sports(Segment *segments, uint64_t ns) {
+    const char *enabled = getenv("DOAX3_SCARLET_SPORTS_30");
+    if (!enabled || strcmp(enabled, "1")) return;
+    const char *fps = getenv("THEORDER_FPS_LIMIT");
+    /* Confirm the versioned CALL, its JMP through the import slot, the
+     * linked clock target, and the game's five timing policies. */
+    static const unsigned char call[] = {0xe8,0x36,0x3c,0x29,0x00};
+    static const unsigned char jump[] = {0xff,0x25,0xba,0xc7,0x13,0x00};
+    static const uint32_t policies[][3] = {{1,1,1},{2,1,2},{3,1,3},{1,1,1},{2,2,1}};
+    if (!fps || strcmp(fps, "30") ||
+        !mapped(segments, ns, 0x4ef675, sizeof call) ||
+        !mapped(segments, ns, 0x7832b0, sizeof jump) ||
+        !mapped(segments, ns, 0x80f190, sizeof policies) ||
+        !mapped(segments, ns, 0x8bfa70, 8) ||
+        !mapped(segments, ns, 0xaaefb4, 4) ||
+        !mapped(segments, ns, 0xab754c, 4) ||
+        !mapped(segments, ns, 0xbf2350, 52) ||
+        !mapped(segments, ns, 0x1c34150, 16) ||
+        memcmp(image+0x4ef675, call, sizeof call) ||
+        memcmp(image+0x7832b0, jump, sizeof jump) ||
+        memcmp(image+0x80f190, policies, sizeof policies))
+        fail("sports timing needs the supported Scarlet 1.08 image and 30 FPS");
+    uintptr_t clock = runtime_resolve("4J2sUJmuHZQ#libkernel", 0);
+    uintptr_t *slot = (uintptr_t *)(image + 0x8bfa70);
+    if (!clock || *slot != clock) fail("unexpected Scarlet frame clock binding");
+    scarlet_process_time = (uint64_t (ABI *)(void))clock;
+    *slot = (uintptr_t)scarlet_sport_clock;
+    puts("Sports timing: Scarlet 1.08 active-play timing enabled");
+}
+#endif
 /* THEORDER_FOV_SITES (run.py, from patches.py): image offsets of the game's field of view
  * constants (doubles in read-only data). Their pages become writable for the in-game menu. */
 static void set_fov_sites(Segment *segments, uint64_t ns) {
@@ -1336,6 +1404,9 @@ int main(int argc, char **argv) {
         _exit(missing ? 1 : 0); /* no destructors: GPU threads are running */
     }
     if (patch_file) apply_patches(patch_file, segments, ns, relocs, nr);
+#ifdef __linux__
+    configure_scarlet_sports(segments, ns);
+#endif
 #ifdef _WIN32
     printf("Guest TCB loads redirected to the TEB TLS slot: %" PRIu64 "\n", patch_tcb_loads(segments, ns));
 #endif

@@ -741,6 +741,28 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         return;
     }
 
+    // Limit host presentation independently of the guest's flip-completion clock.
+    // A skipped frame still owns an in-flight image until its producer signals ready.
+    static const long host_limit = EmulatorSettingsImpl::Number("THEORDER_HOST_PRESENT_FPS", 0);
+    if (host_limit > 0 && host_limit <= 240 && is_game_frame && !is_reusing_frame) {
+        using Clock = std::chrono::steady_clock;
+        static thread_local Clock::time_point next_present{};
+        const auto period = std::chrono::nanoseconds(1000000000 / host_limit);
+        const auto now = Clock::now();
+        if (now < next_present) {
+            const auto reset = instance.GetDevice().resetFences(frame->present_done);
+            ASSERT(reset == vk::Result::eSuccess);
+            SubmitInfo info{};
+            info.AddWait(frame->ready_semaphore, frame->ready_tick);
+            info.AddSignal(frame->present_done);
+            present_scheduler.Flush(info);
+            free_frame();
+            DebugState.IncFlipFrameNum();
+            return;
+        }
+        next_present = (now - next_present >= period ? now : next_present) + period;
+    }
+
     // Recreate the swapchain if the window was resized.
     swapchain.UpdateVsync();
     if (window.GetWidth() != swapchain.GetWidth() || window.GetHeight() != swapchain.GetHeight()) {
